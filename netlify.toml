@@ -6,3 +6,19 @@
   from = "/api/*"
   to = "/.netlify/functions/:splat"
   status = 200
+
+# Security headers for every page.
+[[headers]]
+  for = "/*"
+  [headers.values]
+    # What the browser may load: our own files, Google Fonts, game images over https,
+    # and deal data from CheapShark. Nothing else.
+    Content-Security-Policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' https: data:; connect-src 'self' https://www.cheapshark.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self' https://app.netlify.com https://*.netlify.com; upgrade-insecure-requests"
+    # Always use https.
+    Strict-Transport-Security = "max-age=31536000"
+    # Don't let the browser guess file types.
+    X-Content-Type-Options = "nosniff"
+    # Share only the site name when someone clicks out to a store.
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    # The site never needs the camera, microphone or location.
+    Permissions-Policy = "camera=(), microphone=(), geolocation=(), payment=()"
