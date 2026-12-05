@@ -27,7 +27,9 @@
   }
 
   // Hides obscure games: keeps titles with real reviews, a good critic score, or a big-game price.
-  const popular = d => d.count >= 2000 || d.score >= 70 || (d.store !== 'steam' && d.normal >= 20);
+  const popular = d => d.store === 'steam'
+    ? d.count >= 2000 || d.score >= 70
+    : d.normal >= 5 || d.score > 0 || d.count > 0;
 
   async function fetchRows(id, extra) {
     const url = `https://www.cheapshark.com/api/1.0/deals?storeID=${id}&onSale=1&pageSize=60${extra}`;
@@ -84,6 +86,38 @@
   const STEAM_PAGE = 100;
   let steamNext = 0, steamTotal = 0, steamLoading = false, steamDirect = false;
 
+  // ---------- Epic, page by page through CheapShark ----------
+  let epicPage = 2, epicDone = false, epicLoading = false;
+
+  async function epicRows(page) {
+    const rows = await fetchRows('25', `&sortBy=Deal%20Rating&pageNumber=${page}`);
+    if (rows.length < 60) epicDone = true;
+    return rows.map(mapRow).filter(d => d && d.pct >= 10 && d.sale > 0 && popular(d));
+  }
+
+  async function loadEpic() {
+    // First two pages of best-value deals, plus the big (AAA) games.
+    const lists = await Promise.allSettled([epicRows(0), epicRows(1), fetchRows('25', '&AAA=1&sortBy=Savings')]);
+    const out = [];
+    lists.forEach((l, i) => {
+      if (l.status !== 'fulfilled') return;
+      out.push(...(i < 2 ? l.value : l.value.map(mapRow).filter(d => d && d.pct >= 10 && d.sale > 0)));
+    });
+    return out;
+  }
+
+  async function moreEpic() {
+    if (epicLoading || epicDone) return false;
+    epicLoading = true;
+    try {
+      const rows = await epicRows(epicPage);
+      epicPage += 1;
+      deals = dedupe([...deals, ...rows]);
+      return true;
+    } catch { epicDone = true; return false; }
+    finally { epicLoading = false; }
+  }
+
   function steamItem(x) {
     return {
       id: 'steam-' + x.appId,
@@ -99,8 +133,9 @@
       steamPct: x.steamPct,
       steamText: x.reviewText,
       count: x.count,
-      img: `https://cdn.cloudflare.steamstatic.com/steam/apps/${x.appId}/header.jpg`,
-      thumb: '',
+      // Big header picture from the same folder as Steam's small picture; the small one is the fallback.
+      img: x.capsule ? x.capsule.replace(/\/capsule_[^/?]*\.jpg/, '/header.jpg') : `https://cdn.cloudflare.steamstatic.com/steam/apps/${x.appId}/header.jpg`,
+      thumb: x.capsule || '',
       appId: x.appId,
       local: true,
       url: `https://store.steampowered.com/app/${x.appId}/`
@@ -128,7 +163,7 @@
   }
 
   async function loadDeals() {
-    const [steam, epic, ea] = await Promise.allSettled([steamPage(0), loadStore('25'), loadStore('8')]);
+    const [steam, epic, ea] = await Promise.allSettled([steamPage(0), loadEpic(), loadStore('8')]);
     let list = [];
     if (steam.status === 'fulfilled') {
       steamDirect = true;
@@ -236,16 +271,17 @@
     }
     $('grid').innerHTML = list.slice(0, shown).map(card).join('');
     $('more')?.remove();
-    // More from Steam is available when browsing Steam (or all stores) without a search.
+    // More deals can be fetched while browsing (not searching): Steam from Steam, Epic from CheapShark.
     const steamLeft = steamDirect && steamNext < steamTotal && !query && (store === 'all' || store === 'steam');
-    if (list.length > shown || steamLeft) {
+    const epicLeft = !epicDone && !query && (store === 'all' || store === 'epic');
+    if (list.length > shown || steamLeft || epicLeft) {
       const b = document.createElement('button');
       b.id = 'more'; b.className = 'more'; b.textContent = 'Show more';
       b.onclick = async () => {
         shown += PAGE;
-        if (steamLeft && shown > list.length - PAGE) {
+        if ((steamLeft || epicLeft) && shown > list.length - PAGE) {
           b.disabled = true; b.textContent = 'Loading more deals…';
-          await moreSteam();
+          await Promise.all([steamLeft ? moreSteam() : null, epicLeft ? moreEpic() : null]);
           render();
         } else renderGrid();
       };
