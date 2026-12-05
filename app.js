@@ -120,7 +120,7 @@
     steamLoading = true;
     try {
       const data = await steamPage(steamNext);
-      steamNext += STEAM_PAGE;
+      steamNext = data.next > steamNext ? data.next : steamNext + STEAM_PAGE;
       deals = dedupe([...deals, ...data.items.map(steamItem)]);
       return true;
     } catch { return false; }
@@ -133,7 +133,7 @@
     if (steam.status === 'fulfilled') {
       steamDirect = true;
       steamTotal = steam.value.total;
-      steamNext = STEAM_PAGE;
+      steamNext = steam.value.next || STEAM_PAGE;
       list = steam.value.items.map(steamItem);
     } else {
       // Steam didn't answer: fall back to CheapShark's Steam deals, then check prices with Steam.
