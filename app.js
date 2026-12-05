@@ -13,11 +13,20 @@
   const fmtDate = iso => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
   // ---------- data ----------
-  async function loadStore(id) {
-    const url = `https://www.cheapshark.com/api/1.0/deals?storeID=${id}&onSale=1&sortBy=Deal%20Rating&pageSize=40`;
+  // Hides obscure games: keeps titles with real reviews, a good critic score, or a big-game price.
+  const popular = d => d.count >= 2000 || d.score >= 70 || (d.store !== 'steam' && d.normal >= 20);
+
+  async function fetchRows(id, extra) {
+    const url = `https://www.cheapshark.com/api/1.0/deals?storeID=${id}&onSale=1&pageSize=60${extra}`;
     const r = await fetch(url);
     if (!r.ok) throw new Error('CheapShark ' + r.status);
-    const rows = await r.json();
+    return r.json();
+  }
+
+  async function loadStore(id) {
+    // Two lists per store: best-value deals, and big (AAA) games on sale.
+    const lists = await Promise.allSettled([fetchRows(id, '&sortBy=Deal%20Rating'), fetchRows(id, '&AAA=1&sortBy=Savings')]);
+    const rows = lists.flatMap(l => l.status === 'fulfilled' ? l.value : []);
     return rows.map(d => ({
       id: d.dealID,
       title: d.title,
@@ -29,10 +38,11 @@
       score: Number(d.metacriticScore) || 0,
       steamPct: Number(d.steamRatingPercent) || 0,
       steamText: d.steamRatingText || '',
+      count: Number(d.steamRatingCount) || 0,
       img: d.steamAppID ? `https://cdn.cloudflare.steamstatic.com/steam/apps/${d.steamAppID}/header.jpg` : d.thumb,
       thumb: d.thumb,
       url: `https://www.cheapshark.com/redirect?dealID=${encodeURIComponent(d.dealID)}`
-    })).filter(d => d.pct >= 10);
+    })).filter(d => d.pct >= 10 && d.sale > 0 && popular(d));
   }
 
   async function loadDeals() {
@@ -150,7 +160,7 @@
   function localBrief() {
     const byPct = [...deals].sort((a, b) => b.pct - a.pct);
     const byRating = [...deals].sort((a, b) => b.rating - a.rating);
-    const pick = byRating[0], deep = byPct[0];
+    const pick = [...deals].sort((a, b) => (b.score || b.steamPct) * b.pct - (a.score || a.steamPct) * a.pct)[0], deep = byPct[0];
     const now = freeGames.filter(g => g.status === 'now');
     const parts = [];
     if (pick) parts.push(`Best value right now: ${pick.title} on ${storeName(pick)} for ${money(pick.sale)} (${pick.pct}% off).`);
