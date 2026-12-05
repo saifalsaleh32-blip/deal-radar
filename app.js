@@ -7,7 +7,7 @@
   const STORES = { 1: { key: 'steam', name: 'Steam' }, 25: { key: 'epic', name: 'Epic Games' }, 8: { key: 'ea', name: 'EA' } };
   const PAGE = 24;
 
-  let deals = [], freeGames = [], store = 'all', sortBy = 'rating', query = '', shown = PAGE, aiOn = true;
+  let deals = [], freeGames = [], store = 'all', sortBy = 'popular', query = '', shown = PAGE, aiOn = true;
 
   const money = n => n === 0 ? 'Free' : '$' + n.toFixed(2);
   const saleTxt = d => d.saleText || money(d.sale);
@@ -159,7 +159,7 @@
   function filtered() {
     let list = query ? dedupe([...deals.filter(d => d.title.toLowerCase().includes(query)), ...searchResults]) : deals;
     if (store !== 'all') list = list.filter(d => d.store === store);
-    const cmp = { rating: (a, b) => b.rating - a.rating, pct: (a, b) => b.pct - a.pct, price: (a, b) => a.sale - b.sale, score: (a, b) => (b.score || b.steamPct) - (a.score || a.steamPct) }[sortBy];
+    const cmp = { popular: (a, b) => (b.count - a.count) || (b.score - a.score) || (b.rating - a.rating), rating: (a, b) => b.rating - a.rating, pct: (a, b) => b.pct - a.pct, price: (a, b) => a.sale - b.sale, score: (a, b) => (b.score || b.steamPct) - (a.score || a.steamPct) }[sortBy];
     return [...list].sort(cmp);
   }
 

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Deal Radar</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="apple-touch-icon" href="favicon.png">
+<meta name="description" content="Today's game deals on Steam, Epic Games and EA, with an AI briefing.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700;800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="band"><div class="wrap head">
+  <div>
+    <h1>Deal <b>Radar</b></h1>
+    <p class="upd" id="upd">Loading today's deals…</p>
+  </div>
+  <div class="stats" id="stats"></div>
+</div></header>
+
+<section class="band tight"><div class="wrap top">
+  <div class="panel brief">
+    <div class="who"><div class="dot">AI</div><h2>Today's briefing</h2></div>
+    <div id="briefText" class="wait">Reading the deals…</div>
+    <form class="ask" id="askForm">
+      <input id="q" maxlength="300" placeholder="Ask about the deals, e.g. best co-op game under $20" autocomplete="off">
+      <button class="go" type="submit">Ask</button>
+    </form>
+    <div class="chips" id="chips">
+      <button type="button">Best deal right now?</button>
+      <button type="button">Anything free?</button>
+      <button type="button">Good games under $10</button>
+      <button type="button">Highest rated deals</button>
+    </div>
+    <div class="ans" id="ans" hidden></div>
+  </div>
+  <div class="panel">
+    <h2>Free on Epic</h2>
+    <div id="free" class="free-list"><p class="note">Checking Epic's free games…</p></div>
+    <h2 class="mt">Deepest cuts</h2>
+    <div class="bars" id="bars"></div>
+  </div>
+</div></section>
+
+<main class="band tight"><div class="wrap">
+  <div class="filters">
+    <div class="seg" id="seg"></div>
+    <div class="right">
+      <input id="search" type="search" placeholder="Search games" aria-label="Search games">
+      <select id="sort" aria-label="Sort deals">
+        <option value="popular" selected>Most popular</option>
+        <option value="rating">Best value</option>
+        <option value="pct">Biggest discount</option>
+        <option value="price">Lowest price</option>
+        <option value="score">Best reviewed</option>
+      </select>
+    </div>
+  </div>
+  <div class="grid" id="grid"></div>
+</div></main>
+
+<footer class="band"><div class="wrap">
+  Prices in USD from <a href="https://www.cheapshark.com" target="_blank" rel="noopener">CheapShark</a> and the Epic Games Store, refreshed every time you open the page. Prices may differ in your region.
+</div></footer>
+
+<script src="app.js"></script>
+</body>
+</html>
