@@ -40,44 +40,54 @@ const num = s => {
 
 // ---------- /api/steam-specials ----------
 // ?start=0&count=100 pages through Steam's sale list; ?term=red%20dead searches by name.
-async function steamSpecials(request, url) {
+async function steamSpecials(request, url, ctx) {
   const start = Math.min(Math.max(parseInt(url.searchParams.get('start') || '0', 10) || 0, 0), 20000);
-  const count = Math.min(Math.max(parseInt(url.searchParams.get('count') || '100', 10) || 100, 1), 100);
   const term = (url.searchParams.get('term') || '').slice(0, 80);
   const cc = country(request, url);
-  const pageUrl = from => 'https://store.steampowered.com/search/results/?specials=1&infinite=1&l=english'
-    + `&cc=${cc}&start=${from}&count=${count}` + (term ? `&term=${encodeURIComponent(term)}` : '');
+  const PAGE_ROWS = 50; // Steam answers at most about 50 rows per request
 
-  // Steam hands back a few dozen rows per request whatever we ask for,
-  // so read up to 4 pages in a row to collect about 100 games.
+  // Kept for 15 minutes per country and page, so most visitors get it instantly.
+  const cache = caches.default;
+  const key = new Request(`https://deal-radar.internal/api/steam-specials-v2/${cc}/${start}/${encodeURIComponent(term.toLowerCase())}`);
+  const hit = await cache.match(key);
+  if (hit) return hit;
+
+  const pageUrl = from => 'https://store.steampowered.com/search/results/?specials=1&infinite=1&l=english'
+    + `&cc=${cc}&start=${from}&count=${PAGE_ROWS}` + (term ? `&term=${encodeURIComponent(term)}` : '');
+  // Four pages at once (one for a search) instead of one after another.
+  const offsets = term ? [start] : [0, 1, 2, 3].map(i => start + i * PAGE_ROWS);
+
   try {
-    const items = [];
-    let next = start, total = 0;
-    for (let page = 0; page < 4 && items.length < count; page++) {
-      const r = await fetch(pageUrl(next), { headers: { 'accept-language': 'en' } });
-      if (!r.ok) { if (page === 0) throw new Error('steam ' + r.status); break; }
-      const data = await r.json();
+    const pages = await Promise.all(offsets.map(async from => {
+      const r = await fetch(pageUrl(from), { headers: { 'accept-language': 'en' } });
+      if (!r.ok) return null;
+      return r.json();
+    }));
+    if (!pages[0]) throw new Error('steam');
+    const items = [], seen = new Set();
+    let total = 0, next = start;
+    for (const data of pages) {
+      if (!data) break;
       total = Number(data.total_count) || total;
       const rows = String(data.results_html || '').split(/<a\s+href="/).slice(1);
       if (!rows.length) break;
       next += rows.length;
       for (const row of rows) {
         const appId = (row.match(/data-ds-appid="([^"]*)"/) || [])[1] || '';
-        if (!/^\d+$/.test(appId)) continue; // skip bundles and packages
+        if (!/^\d+$/.test(appId) || seen.has(appId)) continue; // skip bundles, packages and repeats
         const title = decode((row.match(/class="title"[^>]*>([^<]*)</) || [])[1]);
         const pct = num((row.match(/class="discount_pct"[^>]*>\s*-?(\d+)\s*%/) || [])[1] || (row.match(/data-discount="(\d+)"/) || [])[1]);
         const normalText = decode((row.match(/class="discount_original_price"[^>]*>([^<]*)</) || [])[1]);
         const saleText = decode((row.match(/class="discount_final_price"[^>]*>([^<]*)</) || [])[1]);
         const cents = (row.match(/data-price-final="(\d+)"/) || [])[1];
         if (!title || !pct || !saleText) continue;
+        seen.add(appId);
         const tip = decode((row.match(/data-tooltip-html="([^"]*)"/) || [])[1]);
         // Steam's own picture for this game (newer games keep their pictures in a different place).
         const capsule = decode((row.match(/<img[^>]*\ssrc="(https:\/\/[^"]+)"/) || [])[1]);
         const rev = tip.match(/(\d+)% of the ([\d,]+) user reviews/);
         items.push({
-          appId,
-          title,
-          pct,
+          appId, title, pct,
           sale: cents ? Number(cents) / 100 : num(saleText),
           normal: num(normalText),
           saleText,
@@ -88,9 +98,11 @@ async function steamSpecials(request, url) {
           capsule
         });
       }
-      if (term) break; // one page is plenty for a search
+      if (rows.length < PAGE_ROWS / 2) break; // reached the end of Steam's list
     }
-    return json({ cc, total, start, next, items });
+    const res = json({ cc, total, start, next, items }, 200, 'public, max-age=900');
+    ctx?.waitUntil?.(cache.put(key, res.clone()));
+    return res;
   } catch {
     return json({ cc, total: 0, start, next: start, items: [] }, 502, 'no-store');
   }
@@ -158,31 +170,90 @@ async function epicFree() {
 // ---------- /api/ask ----------
 const MODEL = 'claude-haiku-5-5';
 
-async function ask(request, env) {
+// Limits that keep the AI cheap and stop anyone from running up the bill.
+const AI_BRIEF_MINUTES = 30;        // one shared briefing per country, refreshed every 30 minutes
+const AI_QUESTIONS_PER_VISITOR = 15; // questions per visitor per day
+const AI_CALLS_PER_DAY = 600;       // all AI calls for the whole site per day (briefings + questions)
+
+async function aiUsage(db) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS ai_usage (
+    day TEXT NOT NULL, visitor TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, visitor))`).run();
+}
+
+async function askClaude(key, prompt) {
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+    body: JSON.stringify({ model: MODEL, max_tokens: 400, messages: [{ role: 'user', content: prompt }] })
+  });
+  if (!r.ok) throw new Error('upstream ' + r.status);
+  const data = await r.json();
+  return (data.content || []).filter(c => c.type === 'text').map(c => c.text).join('').trim();
+}
+
+async function ask(request, url, env, ctx) {
   const key = env.ANTHROPIC_API_KEY;
   if (!key) return json({ error: 'AI not configured' }, 501, 'no-store');
   if (request.method !== 'POST') return json({ error: 'POST only' }, 405, 'no-store');
+  // Only this site's own page may use the AI.
+  const origin = request.headers.get('origin');
+  if (origin && origin !== url.origin) return json({ error: 'forbidden' }, 403, 'no-store');
+
   let body;
   try { body = await request.json(); } catch { return json({ error: 'bad json' }, 400, 'no-store'); }
+  const isQuestion = body.mode === 'question';
   const deals = String(body.deals || '').slice(0, 12000);
-  const question = String(body.question || '').slice(0, 300);
+  const question = String(body.question || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  if (isQuestion && question.length < 2) return json({ error: 'empty question' }, 400, 'no-store');
   const today = new Date().toISOString().slice(0, 10);
-  const prompt = body.mode === 'question'
+  const country = String(request.cf?.country || 'XX').toUpperCase();
+
+  // Briefings are shared: everyone in the same country gets the same one for 30 minutes.
+  const cache = caches.default;
+  const slot = Math.floor(Date.now() / (AI_BRIEF_MINUTES * 60000));
+  const briefKey = new Request(`https://deal-radar.internal/api/brief-v1/${country}/${slot}`);
+  if (!isQuestion) {
+    const hit = await cache.match(briefKey);
+    if (hit) return hit;
+  }
+
+  // Daily limits, counted in the ratings database.
+  const db = env.DB;
+  const who = await visitorId(request);
+  if (db) {
+    try {
+      await aiUsage(db);
+      const total = await db.prepare('SELECT COALESCE(SUM(calls), 0) AS n FROM ai_usage WHERE day = ?1').bind(today).first();
+      if (Number(total?.n) >= AI_CALLS_PER_DAY) return json({ error: 'site_limit' }, 429, 'no-store');
+      if (isQuestion) {
+        const mine = await db.prepare('SELECT calls FROM ai_usage WHERE day = ?1 AND visitor = ?2').bind(today, who).first();
+        if (Number(mine?.calls) >= AI_QUESTIONS_PER_VISITOR) return json({ error: 'visitor_limit', limit: AI_QUESTIONS_PER_VISITOR }, 429, 'no-store');
+      }
+    } catch {}
+  }
+
+  const prompt = isQuestion
     ? `Today is ${today}. You are a gaming deals assistant on a website. Answer the user's question using ONLY the deals listed. Be brief (under 120 words), plain text, no markdown. If nothing fits, say so honestly. Answer in the same language the user writes in.\n\nDEALS:\n${deals}\n\nQUESTION: ${question}`
     : `Today is ${today}. You are a friendly gaming deals assistant on a website. Using ONLY the deals below, write a short briefing (4 to 6 sentences, plain text, no markdown, no lists). Name the standout deals with store, price and discount, mention any free games, and sound like a friend telling someone what's worth grabbing.\n\nDEALS:\n${deals}`;
-  try {
-    const r = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-      body: JSON.stringify({ model: MODEL, max_tokens: 400, messages: [{ role: 'user', content: prompt }] })
-    });
-    if (!r.ok) return json({ error: 'upstream ' + r.status }, 502, 'no-store');
-    const data = await r.json();
-    const text = (data.content || []).filter(c => c.type === 'text').map(c => c.text).join('').trim();
-    return json({ text }, 200, 'no-store');
-  } catch {
-    return json({ error: 'failed' }, 502, 'no-store');
+
+  let text;
+  try { text = await askClaude(key, prompt); }
+  catch { return json({ error: 'failed' }, 502, 'no-store'); }
+
+  if (db) {
+    try {
+      await db.prepare(`INSERT INTO ai_usage (day, visitor, calls) VALUES (?1, ?2, 1)
+        ON CONFLICT(day, visitor) DO UPDATE SET calls = calls + 1`).bind(today, isQuestion ? who : 'briefing').run();
+    } catch {}
   }
+
+  if (!isQuestion) {
+    const res = json({ text }, 200, `public, max-age=${AI_BRIEF_MINUTES * 60}`);
+    ctx?.waitUntil?.(cache.put(briefKey, res.clone()));
+    return res;
+  }
+  return json({ text }, 200, 'no-store');
 }
 
 // ---------- /api/rating ----------
@@ -535,10 +606,10 @@ const ROUTES = {
   '/api/ps-search': (req, url, env, ctx) => psSearch(req, url, ctx),
   '/api/news': (req, url, env, ctx) => news(req, ctx),
   '/api/ps-deals': (req, url, env, ctx) => psDeals(req, url, ctx),
-  '/api/steam-specials': (req, url) => steamSpecials(req, url),
+  '/api/steam-specials': (req, url, env, ctx) => steamSpecials(req, url, ctx),
   '/api/steam-prices': (req, url) => steamPrices(req, url),
   '/api/epic-free': () => epicFree(),
-  '/api/ask': (req, url, env) => ask(req, env),
+  '/api/ask': (req, url, env, ctx) => ask(req, url, env, ctx),
   '/api/rating': (req, url, env) => rating(req, url, env)
 };
 

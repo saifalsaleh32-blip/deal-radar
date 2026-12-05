@@ -227,25 +227,31 @@
     render();
   }
 
+  let firstShown = false;
   async function loadDeals() {
-    const [steam, epic, bnet, ea, ps] = await Promise.allSettled([steamPage(0), loadEpic(), loadStore('31'), loadStore('8'), psPage(0)]);
-    psAvailable = ps.status === 'fulfilled' && ps.value.length > 0;
-    let list = [];
-    if (steam.status === 'fulfilled') {
+    const add = list => {
+      deals = dedupe([...deals, ...list]);
+      if (firstShown) { renderTop(); updateMore(); }
+    };
+    const others = [loadEpic(), loadStore('31'), loadStore('8')].map(p => p.then(add, () => {}));
+    const ps = psPage(0).then(v => { psAvailable = v.length > 0; add(v); }, () => {});
+    try {
+      const v = await steamPage(0);
       steamDirect = true;
-      steamTotal = steam.value.total;
-      steamNext = steam.value.next || STEAM_PAGE;
-      list = steam.value.items.map(steamItem);
-    } else {
+      steamTotal = v.total;
+      steamNext = v.next || STEAM_PAGE;
+      deals = dedupe([...v.items.map(steamItem), ...deals]);
+    } catch {
       // Steam didn't answer: fall back to CheapShark's Steam deals, then check prices with Steam.
-      try { list = await localSteamPrices(await loadStore('1')); } catch { list = []; }
+      try { add(await localSteamPrices(await loadStore('1'))); } catch {}
     }
-    for (const r of [epic, bnet, ea, ps]) if (r.status === 'fulfilled') list.push(...r.value);
-    deals = dedupe(list);
+    const rest = Promise.all([...others, ps]);
+    if (!deals.length) await rest;
     if (!deals.length) throw new Error('no deals');
+    // The other stores keep arriving in the background; the briefing waits for all of them.
+    rest.then(() => { renderTop(); updateMore(); brief(); });
   }
 
-  // Searches every deal by name: Steam directly, Epic and EA through CheapShark.
   // Understands short names and numbers: "gta6" -> "grand theft auto 6" / "grand theft auto vi".
   const ALIASES = { gta: 'grand theft auto', cod: 'call of duty', rdr: 'red dead redemption', fc: 'ea sports fc',
     tlou: 'the last of us', gow: 'god of war', ac: "assassin's creed", nfs: 'need for speed', re: 'resident evil',
@@ -317,7 +323,10 @@
   }
 
   // ---------- render ----------
-  function render() {
+  function render() { renderTop(); renderGrid(); }
+
+  // Counts, store tabs, deepest cuts and Epic freebies (not the deal cards).
+  function renderTop() {
     const counts = {};
     for (const s of Object.values(STORES)) counts[s.key] = deals.filter(d => d.store === s.key).length;
     if (steamDirect) counts.steam = Math.max(counts.steam, steamTotal);
@@ -340,7 +349,6 @@
     $('bars').innerHTML = top.map(d => `<div class="bar"><div><div class="lab">${esc(d.title)}</div><div class="trk"><div class="fil" style="width:${d.pct}%"></div></div></div><div class="pct">-${d.pct}%</div></div>`).join('');
 
     renderFree();
-    renderGrid();
   }
 
   function renderFree() {
@@ -360,31 +368,91 @@
     return [...list].sort(cmp);
   }
 
-  function renderGrid() {
+  // The grid only ever adds cards at the bottom, so cards on screen never jump around.
+  // Fresh deals load in the background before they're needed, so "Show more" is instant.
+  const keyOf = d => d.id || (d.store + '|' + d.title);
+  let rendered = new Set(), wantMore = false, toppingUp = false, moreWatch = null;
+
+  function renderGrid() { // full redraw: first load, or the store, sort or search changed
+    rendered = new Set();
     const list = filtered();
     if (!list.length) {
       $('grid').innerHTML = `<div class="empty">${searching ? 'Searching all deals…' : query ? 'No deals on this game right now.' : 'No deals match. Try another store.'}</div>`;
       $('more')?.remove(); return;
     }
-    $('grid').innerHTML = list.slice(0, shown).map(card).join('');
-    $('more')?.remove();
-    // More deals can be fetched while browsing (not searching): Steam from Steam, Epic from CheapShark.
-    const steamLeft = steamDirect && steamNext < steamTotal && !query && (store === 'all' || store === 'steam');
-    const epicLeft = !epicDone && !query && (store === 'all' || store === 'epic');
-    const psLeft = psAvailable && !psDone && !query && (store === 'all' || store === 'playstation');
-    if (list.length > shown || steamLeft || epicLeft || psLeft) {
-      const b = document.createElement('button');
-      b.id = 'more'; b.className = 'more'; b.textContent = 'Show more';
-      b.onclick = async () => {
-        shown += PAGE;
-        if ((steamLeft || epicLeft || psLeft) && shown > list.length - PAGE) {
-          b.disabled = true; b.textContent = 'Loading more deals…';
-          await Promise.all([steamLeft ? moreSteam() : null, epicLeft ? moreEpic() : null, psLeft ? morePs() : null]);
-          render();
-        } else renderGrid();
-      };
+    $('grid').innerHTML = '';
+    addCards(list, shown);
+  }
+
+  function addCards(list, n) {
+    const fresh = list.filter(d => !rendered.has(keyOf(d))).slice(0, n);
+    fresh.forEach(d => rendered.add(keyOf(d)));
+    $('grid').insertAdjacentHTML('beforeend', fresh.map(card).join(''));
+    updateMore(list);
+  }
+
+  // Which stores still have more deals to fetch for the current tab (not while searching).
+  function fetchable() {
+    if (query) return [];
+    const on = k => store === 'all' || store === k;
+    const out = [];
+    if (steamDirect && steamNext < steamTotal && on('steam')) out.push(moreSteam);
+    if (!epicDone && on('epic')) out.push(moreEpic);
+    if (psAvailable && !psDone && on('playstation')) out.push(morePs);
+    return out;
+  }
+
+  function updateMore(list = filtered()) {
+    const waiting = list.filter(d => !rendered.has(keyOf(d))).length;
+    let b = $('more');
+    if (!waiting && !fetchable().length && !toppingUp) { b?.remove(); return; }
+    if (!b) {
+      b = document.createElement('button');
+      b.id = 'more'; b.className = 'more'; b.type = 'button';
+      b.onclick = showMore;
       $('grid').after(b);
+      watchMore(b);
     }
+    const busy = wantMore && !waiting;
+    b.disabled = busy;
+    b.textContent = busy ? 'Loading more deals…' : 'Show more';
+  }
+
+  function showMore() {
+    const list = filtered();
+    const waiting = list.filter(d => !rendered.has(keyOf(d))).length;
+    shown += PAGE;
+    if (waiting) addCards(list, PAGE);
+    else { wantMore = true; updateMore(list); }
+    topUp();
+  }
+
+  // Fetch the next batch from every store at once; each store's games are ready as soon as they arrive.
+  async function topUp() {
+    if (toppingUp) return;
+    const tasks = fetchable();
+    if (!tasks.length) return;
+    // Plenty already loaded and not on screen yet: no need to fetch.
+    if (!wantMore && filtered().filter(d => !rendered.has(keyOf(d))).length >= PAGE * 2) return;
+    toppingUp = true;
+    const arrived = () => {
+      renderTop();
+      const list = filtered();
+      if (wantMore && list.some(d => !rendered.has(keyOf(d)))) { wantMore = false; addCards(list, PAGE); }
+      else updateMore(list);
+    };
+    await Promise.all(tasks.map(fn => fn().then(ok => { if (ok) arrived(); }, () => {})));
+    toppingUp = false;
+    wantMore = false;
+    arrived();
+  }
+
+  // Start fetching the next batch when the visitor scrolls close to the button.
+  function watchMore(b) {
+    if (!('IntersectionObserver' in window)) return;
+    moreWatch?.disconnect();
+    moreWatch = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) topUp(); }, { rootMargin: '1500px 0px' });
+    moreWatch.observe(b);
   }
 
   function card(d) {
@@ -455,6 +523,10 @@
   async function callAI(body) {
     const r = await fetch('/api/ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     if (r.status === 501) { aiOn = false; throw new Error('off'); }
+    if (r.status === 429) {
+      const e = await r.json().catch(() => ({}));
+      const err = new Error('limit'); err.limit = e.error; throw err;
+    }
     if (!r.ok) throw new Error('ai ' + r.status);
     return (await r.json()).text;
   }
@@ -485,10 +557,16 @@
   async function ask(q) {
     q = q.trim(); if (!q) return;
     const out = $('ans'); out.hidden = false;
-    if (!aiOn) { out.textContent = 'The AI assistant is not set up yet. Add an ANTHROPIC_API_KEY to the site (see README) to ask questions.'; return; }
+    const OFF = 'The AI assistant is taking a break right now. The deals below are still up to date.';
+    if (!aiOn) { out.textContent = OFF; return; }
     out.textContent = 'Thinking…';
     try { out.textContent = await callAI({ mode: 'question', question: q, deals: dealText() }); }
-    catch { out.textContent = aiOn ? 'Couldn\'t answer right now. Try again in a minute.' : 'The AI assistant is not set up yet. Add an ANTHROPIC_API_KEY to the site (see README) to ask questions.'; }
+    catch (e) {
+      out.textContent = !aiOn ? OFF
+        : e.limit === 'visitor_limit' ? "You've reached today's question limit. Come back tomorrow for more answers."
+        : e.limit === 'site_limit' ? 'The assistant has answered a lot of questions today. It will be back tomorrow.'
+        : "Couldn't answer right now. Try again in a minute.";
+    }
   }
   $('askForm').addEventListener('submit', e => { e.preventDefault(); ask($('q').value); });
   $('chips').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; $('q').value = b.textContent; ask(b.textContent); });
@@ -498,7 +576,7 @@
     try {
       await Promise.all([loadDeals(), loadFree()]);
       render();
-      brief();
+      firstShown = true;
     } catch (err) {
       $('upd').textContent = 'Couldn\'t load deals right now.';
       $('grid').innerHTML = '<div class="empty">The deals service didn\'t answer. Refresh the page in a minute.</div>';
