@@ -5,7 +5,8 @@
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   // CheapShark store ids: 1 = Steam, 25 = Epic Games Store, 8 = Origin / EA app
-  const STORES = { 1: { key: 'steam', name: 'Steam' }, 25: { key: 'epic', name: 'Epic Games' }, 8: { key: 'ea', name: 'EA' } };
+  // CheapShark store ids: 1 Steam, 25 Epic Games Store, 31 Blizzard / Battle.net, 8 Origin / EA app
+  const STORES = { 1: { key: 'steam', name: 'Steam' }, 25: { key: 'epic', name: 'Epic Games' }, 31: { key: 'battlenet', name: 'Battle.net' }, 8: { key: 'ea', name: 'EA' } };
   const PAGE = 24;
 
   let deals = [], freeGames = [], store = 'all', sortBy = 'popular', query = '', shown = PAGE, aiOn = true;
@@ -23,6 +24,7 @@
     if (id === '1') return `https://store.steampowered.com/search/?term=${q}`;
     if (id === '25') return `https://store.epicgames.com/en-US/browse?q=${q}&sortBy=relevancy`;
     if (id === '8') return `https://www.ea.com/search?q=${q}`;
+    if (id === '31') return 'https://shop.battle.net/';
     return `https://www.cheapshark.com/redirect?dealID=${encodeURIComponent(d.dealID)}`;
   }
 
@@ -38,7 +40,7 @@
     return r.json();
   }
 
-  const STORE_BY_ID = { 1: '1', 25: '25', 8: '8' };
+  const STORE_BY_ID = { 1: '1', 25: '25', 31: '31', 8: '8' };
 
   function mapRow(d) {
     const id = STORE_BY_ID[d.storeID];
@@ -163,7 +165,7 @@
   }
 
   async function loadDeals() {
-    const [steam, epic, ea] = await Promise.allSettled([steamPage(0), loadEpic(), loadStore('8')]);
+    const [steam, epic, bnet, ea] = await Promise.allSettled([steamPage(0), loadEpic(), loadStore('31'), loadStore('8')]);
     let list = [];
     if (steam.status === 'fulfilled') {
       steamDirect = true;
@@ -174,7 +176,7 @@
       // Steam didn't answer: fall back to CheapShark's Steam deals, then check prices with Steam.
       try { list = await localSteamPrices(await loadStore('1')); } catch { list = []; }
     }
-    for (const r of [epic, ea]) if (r.status === 'fulfilled') list.push(...r.value);
+    for (const r of [epic, bnet, ea]) if (r.status === 'fulfilled') list.push(...r.value);
     deals = dedupe(list);
     if (!deals.length) throw new Error('no deals');
   }
@@ -183,7 +185,7 @@
   async function searchDeals(q) {
     const [steam, other] = await Promise.allSettled([
       steamPage(0, q),
-      fetch(`https://www.cheapshark.com/api/1.0/deals?storeID=${steamDirect ? '25,8' : '1,25,8'}&onSale=1&pageSize=60&title=${encodeURIComponent(q)}`)
+      fetch(`https://www.cheapshark.com/api/1.0/deals?storeID=${steamDirect ? '25,31,8' : '1,25,31,8'}&onSale=1&pageSize=60&title=${encodeURIComponent(q)}`)
         .then(r => r.ok ? r.json() : [])
     ]);
     const steamList = steam.status === 'fulfilled' ? steam.value.items.map(steamItem) : [];
@@ -227,7 +229,7 @@
     const counts = {};
     for (const s of Object.values(STORES)) counts[s.key] = deals.filter(d => d.store === s.key).length;
     if (steamDirect) counts.steam = Math.max(counts.steam, steamTotal);
-    counts.all = counts.steam + counts.epic + counts.ea;
+    counts.all = counts.steam + counts.epic + counts.battlenet + counts.ea;
     const fmtN = n => n.toLocaleString('en-US');
     const best = deals.reduce((a, d) => Math.max(a, d.pct), 0);
     const under5 = deals.filter(d => d.sale <= 5).length;
@@ -236,7 +238,7 @@
     $('stats').innerHTML = [[fmtN(counts.all), 'deals'], [best + '%', 'best cut'], [under5, 'under $5'], [nowFree, 'free on Epic']]
       .map(([n, l]) => `<div class="stat"><strong>${esc(n)}</strong><span>${esc(l)}</span></div>`).join('');
 
-    $('seg').innerHTML = ['all', 'steam', 'epic', 'ea'].filter(k => k === 'all' || counts[k] > 0).map(k =>
+    $('seg').innerHTML = ['all', 'steam', 'epic', 'battlenet', 'ea'].filter(k => k === 'all' || counts[k] > 0).map(k =>
       `<button type="button" data-s="${k}" aria-pressed="${store === k}">${k === 'all' ? 'All stores' : Object.values(STORES).find(s => s.key === k).name} (${fmtN(counts[k])})</button>`).join('');
 
     const top = [...deals].sort((a, b) => b.pct - a.pct).slice(0, 6);
@@ -308,9 +310,18 @@
   const safe = u => /^https:\/\//.test(u || '') ? u : '';
 
   // If a Steam header image is missing, fall back to CheapShark's thumbnail.
+  // If the big picture fails, try the small one; if that fails too, show a tidy placeholder.
   document.addEventListener('error', e => {
     const img = e.target;
-    if (img.tagName === 'IMG' && img.dataset.fallback && img.src !== img.dataset.fallback) img.src = img.dataset.fallback;
+    if (img.tagName !== 'IMG') return;
+    if (img.dataset.fallback && !img.dataset.triedFallback) {
+      img.dataset.triedFallback = '1';
+      img.src = img.dataset.fallback;
+      return;
+    }
+    const box = img.closest('.img');
+    if (box) { box.classList.add('noimg'); img.remove(); }
+    else img.style.visibility = 'hidden';
   }, true);
 
   $('seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; store = b.dataset.s; shown = PAGE; render(); });

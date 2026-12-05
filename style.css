@@ -1,4 +1,4 @@
-:root{color-scheme:light dark;--bg:#f2efe8;--surf:#fff;--ink:#15161c;--mute:#5e5f68;--line:#dcd8cf;--red:#e2321f;--yel:#ffcf2e;--steam:#2a75bb;--epic:#2b2b2b;--ea:#ef3f4b}
+:root{color-scheme:light dark;--bnet:#148eff;--bg:#f2efe8;--surf:#fff;--ink:#15161c;--mute:#5e5f68;--line:#dcd8cf;--red:#e2321f;--yel:#ffcf2e;--steam:#2a75bb;--epic:#2b2b2b;--ea:#ef3f4b}
 @media(prefers-color-scheme:dark){:root{--bg:#121319;--surf:#1c1e27;--ink:#f2f0ea;--mute:#a3a4ae;--line:#2d303c;--red:#ff5a43;--epic:#d8d8d8}}
 *{box-sizing:border-box;min-width:0}
 body{background:var(--bg);color:var(--ink);font:16px/1.5 Rubik,system-ui,sans-serif;margin:0;overflow-x:clip}
@@ -61,7 +61,7 @@ button{font:500 15px Rubik,sans-serif;border-radius:10px;border:0;padding:11px 1
 .tag{position:absolute;top:10px;right:10px;background:var(--red);color:#fff;font-weight:900;font-size:20px;padding:3px 10px 3px 16px;border-radius:6px;clip-path:polygon(9px 0,100% 0,100% 100%,9px 100%,0 50%)}
 .body{padding:14px 16px 16px;display:flex;flex-direction:column;gap:8px;flex:1}
 .store{display:inline-flex;font-size:12px;font-weight:700;width:fit-content;padding:3px 9px;border-radius:999px;color:#fff}
-.s-steam{background:var(--steam)}.s-epic{background:var(--epic);color:var(--surf)}.s-ea{background:var(--ea)}
+.s-steam{background:var(--steam)}.s-epic{background:var(--epic);color:var(--surf)}.s-ea{background:var(--ea)}.s-battlenet{background:var(--bnet)}
 .card h3{font-size:17px;font-weight:700;line-height:1.25;margin:0}
 .meta{font-size:13px;color:var(--mute)}
 .price{display:flex;align-items:baseline;gap:8px;margin-top:auto}
@@ -74,3 +74,5 @@ footer{font-size:13px;color:var(--mute)}
 @media(max-width:600px){.right{width:100%}.right input{flex:1}}
 @media(prefers-reduced-motion:reduce){.card{transition:none}}
 .where{font-size:12px;color:var(--mute)}
+.img.noimg{background:color-mix(in srgb,var(--red) 18%,var(--surf));display:grid;place-items:center}
+.img.noimg::after{content:"";width:56px;height:56px;background:url(favicon.svg) center/contain no-repeat;opacity:.85}
