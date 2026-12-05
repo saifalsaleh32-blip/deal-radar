@@ -1,0 +1,195 @@
+// Deal Radar: live deals from CheapShark (Steam, Epic, EA) + Epic free games + AI briefing.
+(() => {
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // CheapShark store ids: 1 = Steam, 25 = Epic Games Store, 8 = Origin / EA app
+  const STORES = { 1: { key: 'steam', name: 'Steam' }, 25: { key: 'epic', name: 'Epic Games' }, 8: { key: 'ea', name: 'EA' } };
+  const PAGE = 24;
+
+  let deals = [], freeGames = [], store = 'all', sortBy = 'rating', query = '', shown = PAGE, aiOn = true;
+
+  const money = n => n === 0 ? 'Free' : '$' + n.toFixed(2);
+  const fmtDate = iso => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+
+  // ---------- data ----------
+  async function loadStore(id) {
+    const url = `https://www.cheapshark.com/api/1.0/deals?storeID=${id}&onSale=1&sortBy=Deal%20Rating&pageSize=40`;
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('CheapShark ' + r.status);
+    const rows = await r.json();
+    return rows.map(d => ({
+      id: d.dealID,
+      title: d.title,
+      store: STORES[id].key,
+      sale: Number(d.salePrice),
+      normal: Number(d.normalPrice),
+      pct: Math.round(Number(d.savings)),
+      rating: Number(d.dealRating) || 0,
+      score: Number(d.metacriticScore) || 0,
+      steamPct: Number(d.steamRatingPercent) || 0,
+      steamText: d.steamRatingText || '',
+      img: d.steamAppID ? `https://cdn.cloudflare.steamstatic.com/steam/apps/${d.steamAppID}/header.jpg` : d.thumb,
+      thumb: d.thumb,
+      url: `https://www.cheapshark.com/redirect?dealID=${encodeURIComponent(d.dealID)}`
+    })).filter(d => d.pct >= 10);
+  }
+
+  async function loadDeals() {
+    const results = await Promise.allSettled(Object.keys(STORES).map(id => loadStore(id)));
+    const seen = new Set();
+    deals = results.flatMap(r => r.status === 'fulfilled' ? r.value : []).filter(d => {
+      const k = d.store + '|' + d.title.toLowerCase();
+      if (seen.has(k)) return false; seen.add(k); return true;
+    });
+    if (!deals.length) throw new Error('no deals');
+  }
+
+  async function loadFree() {
+    try {
+      const r = await fetch('/api/epic-free');
+      if (!r.ok) throw 0;
+      freeGames = await r.json();
+    } catch { freeGames = []; }
+  }
+
+  // ---------- render ----------
+  function render() {
+    const counts = { all: deals.length };
+    for (const s of Object.values(STORES)) counts[s.key] = deals.filter(d => d.store === s.key).length;
+    const best = deals.reduce((a, d) => Math.max(a, d.pct), 0);
+    const under5 = deals.filter(d => d.sale <= 5).length;
+    const nowFree = freeGames.filter(g => g.status === 'now').length;
+    $('upd').textContent = `Live · ${deals.length} deals · updated ${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
+    $('stats').innerHTML = [[deals.length, 'deals'], [best + '%', 'best cut'], [under5, 'under $5'], [nowFree, 'free on Epic']]
+      .map(([n, l]) => `<div class="stat"><strong>${esc(n)}</strong><span>${esc(l)}</span></div>`).join('');
+
+    $('seg').innerHTML = ['all', 'steam', 'epic', 'ea'].map(k =>
+      `<button type="button" data-s="${k}" aria-pressed="${store === k}">${k === 'all' ? 'All stores' : Object.values(STORES).find(s => s.key === k).name} (${counts[k]})</button>`).join('');
+
+    const top = [...deals].sort((a, b) => b.pct - a.pct).slice(0, 6);
+    $('bars').innerHTML = top.map(d => `<div class="bar"><div><div class="lab">${esc(d.title)}</div><div class="trk"><div class="fil" style="width:${d.pct}%"></div></div></div><div class="pct">-${d.pct}%</div></div>`).join('');
+
+    renderFree();
+    renderGrid();
+  }
+
+  function renderFree() {
+    if (!freeGames.length) { $('free').innerHTML = '<p class="note">Free games show up here once the site is deployed (see README).</p>'; return; }
+    $('free').innerHTML = freeGames.slice(0, 4).map(g => `
+      <a class="free-item" href="${esc(safe(g.url))}" target="_blank" rel="noopener">
+        ${g.img ? `<img src="${esc(safe(g.img))}" alt="" loading="lazy">` : '<img alt="">'}
+        <div><strong>${esc(g.title)}</strong>
+        <span class="${g.status === 'now' ? 'now' : ''}">${g.status === 'now' ? 'Free now · until ' + esc(fmtDate(g.end)) : 'Free from ' + esc(fmtDate(g.start))}</span></div>
+      </a>`).join('');
+  }
+
+  function filtered() {
+    let list = store === 'all' ? deals : deals.filter(d => d.store === store);
+    if (query) list = list.filter(d => d.title.toLowerCase().includes(query));
+    const cmp = { rating: (a, b) => b.rating - a.rating, pct: (a, b) => b.pct - a.pct, price: (a, b) => a.sale - b.sale, score: (a, b) => (b.score || b.steamPct) - (a.score || a.steamPct) }[sortBy];
+    return [...list].sort(cmp);
+  }
+
+  function renderGrid() {
+    const list = filtered();
+    if (!list.length) { $('grid').innerHTML = '<div class="empty">No deals match. Try another store or search.</div>'; $('more')?.remove(); return; }
+    $('grid').innerHTML = list.slice(0, shown).map(card).join('');
+    $('more')?.remove();
+    if (list.length > shown) {
+      const b = document.createElement('button');
+      b.id = 'more'; b.className = 'more'; b.textContent = `Show more (${list.length - shown})`;
+      b.onclick = () => { shown += PAGE; renderGrid(); };
+      $('grid').after(b);
+    }
+  }
+
+  function card(d) {
+    const s = Object.values(STORES).find(x => x.key === d.store);
+    const review = d.score ? `Metacritic ${d.score}` : d.steamText ? `${d.steamText} (${d.steamPct}%)` : '';
+    return `<a class="card" href="${esc(d.url)}" target="_blank" rel="noopener">
+      <div class="img"><img src="${esc(safe(d.img))}" alt="" loading="lazy" data-fallback="${esc(safe(d.thumb))}"></div>
+      <div class="tag">-${d.pct}%</div>
+      <div class="body">
+        <span class="store s-${d.store}">${esc(s.name)}</span>
+        <h3>${esc(d.title)}</h3>
+        ${review ? `<div class="meta">${esc(review)}</div>` : ''}
+        <div class="price"><strong>${esc(money(d.sale))}</strong><s>${esc(money(d.normal))}</s></div>
+      </div>
+    </a>`;
+  }
+
+  const safe = u => /^https:\/\//.test(u || '') ? u : '';
+
+  // If a Steam header image is missing, fall back to CheapShark's thumbnail.
+  document.addEventListener('error', e => {
+    const img = e.target;
+    if (img.tagName === 'IMG' && img.dataset.fallback && img.src !== img.dataset.fallback) img.src = img.dataset.fallback;
+  }, true);
+
+  $('seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; store = b.dataset.s; shown = PAGE; render(); });
+  $('sort').addEventListener('change', e => { sortBy = e.target.value; shown = PAGE; renderGrid(); });
+  $('search').addEventListener('input', e => { query = e.target.value.trim().toLowerCase(); shown = PAGE; renderGrid(); });
+
+  // ---------- AI ----------
+  function dealText() {
+    const lines = [...deals].sort((a, b) => b.rating - a.rating).slice(0, 60).map(d =>
+      `${d.title} | ${Object.values(STORES).find(s => s.key === d.store).name} | $${d.sale.toFixed(2)} (${d.pct}% off, was $${d.normal.toFixed(2)})${d.score ? ' | Metacritic ' + d.score : ''}${d.steamText ? ' | Steam: ' + d.steamText : ''}`);
+    const free = freeGames.map(g => `${g.title} | Epic Games | ${g.status === 'now' ? 'FREE now until ' + g.end.slice(0, 10) : 'free from ' + g.start.slice(0, 10)}`);
+    return [...free, ...lines].join('\n');
+  }
+
+  async function callAI(body) {
+    const r = await fetch('/api/ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    if (r.status === 501) { aiOn = false; throw new Error('off'); }
+    if (!r.ok) throw new Error('ai ' + r.status);
+    return (await r.json()).text;
+  }
+
+  // Summary written in the browser, used when no AI key is set.
+  function localBrief() {
+    const byPct = [...deals].sort((a, b) => b.pct - a.pct);
+    const byRating = [...deals].sort((a, b) => b.rating - a.rating);
+    const pick = byRating[0], deep = byPct[0];
+    const now = freeGames.filter(g => g.status === 'now');
+    const parts = [];
+    if (pick) parts.push(`Best value right now: ${pick.title} on ${storeName(pick)} for ${money(pick.sale)} (${pick.pct}% off).`);
+    if (deep && deep !== pick) parts.push(`Deepest cut: ${deep.title}, down ${deep.pct}% to ${money(deep.sale)}.`);
+    const cheap = byRating.filter(d => d.sale <= 10 && d !== pick).slice(0, 3).map(d => `${d.title} (${money(d.sale)})`);
+    if (cheap.length) parts.push(`Under $10 worth a look: ${cheap.join(', ')}.`);
+    if (now.length) parts.push(`Free on Epic: ${now.map(g => g.title).join(' and ')}, claim before ${fmtDate(now[0].end)}.`);
+    return parts.join(' ');
+  }
+  const storeName = d => Object.values(STORES).find(s => s.key === d.store).name;
+
+  async function brief() {
+    const box = $('briefText');
+    try { box.textContent = await callAI({ mode: 'brief', deals: dealText() }); }
+    catch { box.textContent = localBrief(); }
+    box.classList.remove('wait');
+  }
+
+  async function ask(q) {
+    q = q.trim(); if (!q) return;
+    const out = $('ans'); out.hidden = false;
+    if (!aiOn) { out.textContent = 'The AI assistant is not set up yet. Add an ANTHROPIC_API_KEY to the site (see README) to ask questions.'; return; }
+    out.textContent = 'Thinking…';
+    try { out.textContent = await callAI({ mode: 'question', question: q, deals: dealText() }); }
+    catch { out.textContent = aiOn ? 'Couldn\'t answer right now. Try again in a minute.' : 'The AI assistant is not set up yet. Add an ANTHROPIC_API_KEY to the site (see README) to ask questions.'; }
+  }
+  $('askForm').addEventListener('submit', e => { e.preventDefault(); ask($('q').value); });
+  $('chips').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; $('q').value = b.textContent; ask(b.textContent); });
+
+  // ---------- start ----------
+  (async () => {
+    try {
+      await Promise.all([loadDeals(), loadFree()]);
+      render();
+      brief();
+    } catch (err) {
+      $('upd').textContent = 'Couldn\'t load deals right now.';
+      $('grid').innerHTML = '<div class="empty">The deals service didn\'t answer. Refresh the page in a minute.</div>';
+      $('briefText').textContent = '';
+    }
+  })();
+})();
