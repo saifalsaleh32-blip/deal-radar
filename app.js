@@ -6,6 +6,12 @@
 
   // CheapShark store ids: 1 = Steam, 25 = Epic Games Store, 8 = Origin / EA app
   // CheapShark store ids: 1 Steam, 25 Epic Games Store, 31 Blizzard / Battle.net, 8 Origin / EA app
+  // Small platform icons for store labels: a computer screen for PC stores, a controller for consoles.
+  const PLATFORM_ICONS = {
+    pc: '<svg class="plat-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 20h6M12 16v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+    console: '<svg class="plat-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10c2.8 0 4.3 2.2 4.7 5l.6 4.2c.3 2.4-2.4 3.5-3.8 1.6L17 16H7l-1.5 1.8c-1.4 1.9-4.1.8-3.8-1.6L2.3 12C2.7 9.2 4.2 7 7 7z" fill="currentColor"/><path d="M6.5 10.5v3M5 12h3" stroke="var(--plat-cut,#fff)" stroke-width="1.6" stroke-linecap="round"/><circle cx="16" cy="11" r="1.1" fill="var(--plat-cut,#fff)"/><circle cx="18" cy="13" r="1.1" fill="var(--plat-cut,#fff)"/></svg>'
+  };
+  const platformOf = key => key === 'playstation' ? 'console' : 'pc';
   const STORES = { 1: { key: 'steam', name: 'Steam' }, 25: { key: 'epic', name: 'Epic Games' }, 31: { key: 'battlenet', name: 'Battle.net' }, 8: { key: 'ea', name: 'EA' }, ps: { key: 'playstation', name: 'PlayStation' } };
   const PAGE = 24;
 
@@ -181,7 +187,7 @@
       saleText: x.saleText,
       normalText: x.normalText,
       rating: x.pct,
-      score: 0, steamPct: 0, steamText: x.platforms || '', count: 0,
+      score: 0, steamPct: 0, steamText: '', count: 0, platforms: x.platforms || '',
       img: x.img, thumb: '',
       local: true,
       where: x.pct ? (x.plusOnly ? 'PS Plus price · ' : '') + PS_REGIONS[psRegion] + ' store price'
@@ -328,7 +334,7 @@
       .map(([n, l]) => `<div class="stat"><strong>${esc(n)}</strong><span>${esc(l)}</span></div>`).join('');
 
     $('seg').innerHTML = ['all', 'steam', 'playstation', 'epic', 'battlenet', 'ea'].filter(k => k === 'all' || counts[k] > 0).map(k =>
-      `<button type="button" data-s="${k}" aria-pressed="${store === k}">${k === 'all' ? 'All stores' : Object.values(STORES).find(s => s.key === k).name} (${fmtN(counts[k])})</button>`).join('');
+      `<button type="button" data-s="${k}" aria-pressed="${store === k}">${k === 'all' ? '' : PLATFORM_ICONS[platformOf(k)]}${k === 'all' ? 'All stores' : Object.values(STORES).find(s => s.key === k).name} (${fmtN(counts[k])})</button>`).join('');
 
     const top = [...deals].sort((a, b) => b.pct - a.pct).slice(0, 6);
     $('bars').innerHTML = top.map(d => `<div class="bar"><div><div class="lab">${esc(d.title)}</div><div class="trk"><div class="fil" style="width:${d.pct}%"></div></div></div><div class="pct">-${d.pct}%</div></div>`).join('');
@@ -388,7 +394,7 @@
       <div class="img"><img src="${esc(safe(d.img))}" alt="" loading="lazy" data-fallback="${esc(safe(d.thumb))}"></div>
       ${d.pct ? `<div class="tag">-${d.pct}%</div>` : ''}
       <div class="body">
-        <span class="store s-${d.store}">${esc(s.name)}</span>
+        <span class="store s-${d.store}">${PLATFORM_ICONS[platformOf(d.store)]}<span>${esc(s.name)} · ${esc(d.store === 'playstation' ? (d.platforms || 'PS4 / PS5') : 'PC')}</span></span>
         <h3>${esc(d.title)}</h3>
         ${review ? `<div class="meta">${esc(review)}</div>` : ''}
         <div class="price"><strong>${esc(saleTxt(d))}</strong>${d.pct ? `<s>${esc(normTxt(d))}</s>` : ''}</div>

@@ -63,7 +63,7 @@ button{font:500 15px Rubik,sans-serif;border-radius:10px;border:0;padding:11px 1
 .img img{width:100%;height:100%;object-fit:cover;display:block}
 .tag{position:absolute;top:10px;right:10px;background:var(--red);color:#fff;font-weight:900;font-size:20px;padding:3px 10px 3px 16px;border-radius:6px;clip-path:polygon(9px 0,100% 0,100% 100%,9px 100%,0 50%)}
 .body{padding:14px 16px 16px;display:flex;flex-direction:column;gap:8px;flex:1}
-.store{display:inline-flex;font-size:12px;font-weight:700;width:fit-content;padding:3px 9px;border-radius:999px;color:#fff}
+.store{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:700;width:fit-content;padding:3px 10px 3px 8px;border-radius:999px;color:#fff;--plat-cut:var(--steam)}
 .s-steam{background:var(--steam)}.s-epic{background:var(--epic);color:var(--surf)}.s-ea{background:var(--ea)}.s-battlenet{background:var(--bnet)}
 .card h3{font-size:17px;font-weight:700;line-height:1.25;margin:0}
 .meta{font-size:13px;color:var(--mute)}
@@ -160,3 +160,13 @@ body{transition:background-color .2s,color .2s}
 @media(prefers-reduced-motion:reduce){.news-card{transition:none}}
 .news-card .img{position:relative}
 .news-badge{position:absolute;left:10px;top:10px;background:#15161c;color:#fff;font-size:12px;font-weight:700;padding:4px 9px;border-radius:999px}
+
+.plat-ico{width:15px;height:15px;flex:none;display:block}
+.store .plat-ico{width:14px;height:14px}
+.s-epic{--plat-cut:var(--epic)}.s-ea{--plat-cut:var(--ea)}.s-battlenet{--plat-cut:var(--bnet)}.s-playstation{--plat-cut:#0070d1}
+.seg button{display:inline-flex;align-items:center;gap:7px}
+.seg button{--plat-cut:var(--surf)}
+.seg button[aria-pressed=true]{--plat-cut:var(--ink)}
+.store{font-size:13px;padding:4px 11px 4px 9px;gap:6px}
+.store .plat-ico{width:17px;height:17px}
+.seg .plat-ico{width:18px;height:18px}
