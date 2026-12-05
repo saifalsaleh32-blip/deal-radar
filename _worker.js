@@ -5,7 +5,7 @@
 //   /api/epic-free       Epic Games Store free games, now and coming up
 //   /api/ask             AI briefing and questions (needs ANTHROPIC_API_KEY; off without it)
 //   /api/rating          visitor star ratings (needs a D1 database connected as DB)
-//   /api/news            latest gaming news (IGN, GameSpot, PC Gamer) with pictures
+//   /api/news            gaming news with pictures: news sites plus official Steam game update posts
 //   /api/ps-deals        PlayStation Store deals for the UAE, Saudi Arabia or the US
 
 const SECURITY_HEADERS = {
@@ -248,22 +248,38 @@ async function rating(request, url, env) {
 }
 
 // ---------- /api/news ----------
-// Latest gaming news from big news sites' public feeds: picture, headline, a short summary,
-// source and time, linking to the full story on the original site. Kept for 15 minutes.
+// Gaming news with pictures, newest first, from two kinds of sources:
+//  1. big news sites' public feeds (IGN, GameSpot, PC Gamer, GamesRadar, VGC, Eurogamer, ...)
+//  2. official update posts from the developers of the most-played Steam games right now
+//     (mostly free games like CS2, Dota 2, PUBG), plus games pinned below such as ROB RUN.
+// Each item links to the full story. The whole list is kept for 15 minutes.
 const NEWS_FEEDS = [
   { source: 'IGN', url: 'https://feeds.feedburner.com/ign/games-all' },
   { source: 'GameSpot', url: 'https://www.gamespot.com/feeds/news/' },
-  { source: 'PC Gamer', url: 'https://www.pcgamer.com/rss/' }
+  { source: 'PC Gamer', url: 'https://www.pcgamer.com/rss/' },
+  { source: 'GamesRadar+', url: 'https://www.gamesradar.com/rss/' },
+  { source: 'VGC', url: 'https://www.videogameschronicle.com/feed/' },
+  { source: 'Eurogamer', url: 'https://www.eurogamer.net/feed/news' },
+  { source: 'Rock Paper Shotgun', url: 'https://www.rockpapershotgun.com/feed/news' },
+  { source: 'Kotaku', url: 'https://kotaku.com/rss' }
 ];
+// Steam games whose official update posts always show, even when they're not in the most-played list.
+const PINNED_STEAM_GAMES = [{ appid: 4262460, name: 'ROB RUN' }];
+const STEAM_TOP_GAMES = 22;        // how many of Steam's most-played games to follow
+const STEAM_POSTS_PER_GAME = 2;    // newest official posts per game
+const STEAM_POST_MAX_AGE_DAYS = 21;
+const NEWS_LIMIT = 240;
 
 const stripCdata = s => String(s || '').replace(/^\s*<!\[CDATA\[/, '').replace(/\]\]>\s*$/, '');
 // Some feeds send their HTML escaped (&lt;p&gt;), so unescape once before removing tags.
 const textOf = html => decode(decode(stripCdata(html)).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&#8217;|&rsquo;/g, "'").replace(/&#8216;|&lsquo;/g, "'").replace(/&#822[01];|&[lr]dquo;/g, '"').replace(/&#8211;|&ndash;/g, '-').replace(/&#8212;|&mdash;/g, '-').replace(/&#8230;|&hellip;/g, '...').replace(/\s+/g, ' '));
 const tag = (xml, name) => { const m = xml.match(new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, 'i')); return m ? m[1] : ''; };
 const attr = (xml, name, a) => { const m = xml.match(new RegExp(`<${name}\\s[^>]*?${a}="([^"]+)"`, 'i')); return m ? decode(m[1]) : ''; };
+const shorten = (t, n = 180) => t.length > n ? t.slice(0, n - 3).replace(/\s+\S*$/, '') + '...' : t;
+const httpsOnly = u => /^https:\/\//.test(u || '') ? u : '';
 
 function parseFeed(xml, source) {
-  const items = xml.split(/<item[\s>]/i).slice(1).slice(0, 30);
+  const items = xml.split(/<item[\s>]/i).slice(1).slice(0, 40);
   const out = [];
   for (const raw of items) {
     const it = raw.split(/<\/item>/i)[0];
@@ -273,29 +289,94 @@ function parseFeed(xml, source) {
     let img = attr(it, 'media:content', 'url') || attr(it, 'media:thumbnail', 'url');
     if (!img) { const enc = it.match(/<enclosure\s[^>]*url="([^"]+)"[^>]*type="image/i); if (enc) img = decode(enc[1]); }
     if (!img) { const m = decode(stripCdata(tag(it, 'description') + tag(it, 'content:encoded'))).match(/<img[^>]+src="([^"]+)"/i); if (m) img = decode(m[1]); }
-    let summary = textOf(tag(it, 'description'));
-    if (summary.length > 180) summary = summary.slice(0, 177).replace(/\s+\S*$/, '') + '...';
     const date = new Date(textOf(tag(it, 'pubDate')) || textOf(tag(it, 'dc:date')) || Date.now());
-    out.push({ title, link, img: /^https:\/\//.test(img) ? img : '', summary, source, date: isNaN(date) ? new Date().toISOString() : date.toISOString() });
+    out.push({ title, link, img: httpsOnly(img), summary: shorten(textOf(tag(it, 'description'))), source, kind: 'news', date: isNaN(date) ? new Date().toISOString() : date.toISOString() });
   }
   return out;
 }
 
+// Steam post text uses [b]BBCode[/b], {STEAM_CLAN_IMAGE} links and sometimes HTML.
+const CLAN_IMG = 'https://clan.akamai.steamstatic.com/images/';
+function steamPostImage(contents) {
+  const c = String(contents || '').replace(/\{STEAM_CLAN_IMAGE\}\/?/g, CLAN_IMG);
+  const m = c.match(/\[img[^\]]*\bsrc="(https:\/\/[^"]+)"/i) || c.match(/\[img(?:=[^\]]*)?\]\s*(https:\/\/[^\[\s]+?)\s*\[\/img\]/i) || c.match(/<img[^>]+src="(https:\/\/[^"]+)"/i) || c.match(/(https:\/\/clan\.akamai\.steamstatic\.com\/images\/\S+?\.(?:png|jpe?g|gif|webp))/i);
+  return m ? m[1] : '';
+}
+const steamPostText = contents => shorten(decode(String(contents || '')
+  .replace(/\[img[^\]]*\][\s\S]*?\[\/img\]/gi, ' ')
+  .replace(/\[img[^\]]*\]/gi, ' ')
+  .replace(/\{STEAM_CLAN_IMAGE\}[^\s"\]]*/g, ' ')
+  .replace(/\[\/?[a-z0-9*]+(?:=[^\]]*)?\]/gi, ' ')
+  .replace(/<[^>]*>/g, ' ')
+  .replace(/https?:\/\/\S+/g, ' ')).replace(/\s+/g, ' ').replace(/\s+([,.!?;:])/g, '$1').trim());
+
+async function steamGames() {
+  // Steam's public most-played chart, then names and pictures for those games in one request.
+  let ids = [];
+  try {
+    const r = await fetch('https://api.steampowered.com/ISteamChartsService/GetMostPlayedGames/v1/');
+    const d = r.ok ? await r.json() : null;
+    ids = (d?.response?.ranks || []).sort((a, b) => a.rank - b.rank).map(x => x.appid).filter(Number.isInteger).slice(0, STEAM_TOP_GAMES);
+  } catch {}
+  for (const p of PINNED_STEAM_GAMES) if (!ids.includes(p.appid)) ids.push(p.appid);
+  const games = ids.map(appid => ({ appid, name: PINNED_STEAM_GAMES.find(p => p.appid === appid)?.name || '', header: `https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}/header.jpg` }));
+  try {
+    const input = { ids: ids.map(appid => ({ appid })), context: { language: 'english', country_code: 'US' }, data_request: { include_assets: true } };
+    const r = await fetch('https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json=' + encodeURIComponent(JSON.stringify(input)));
+    const d = r.ok ? await r.json() : null;
+    for (const it of d?.response?.store_items || []) {
+      const g = games.find(x => x.appid === it.appid);
+      if (!g) continue;
+      if (it.name) g.name = it.name;
+      const fmt = it.assets?.asset_url_format, head = it.assets?.header;
+      if (fmt && head) g.header = 'https://shared.akamai.steamstatic.com/store_item_assets/' + fmt.replace('${FILENAME}', head);
+    }
+  } catch {}
+  return games;
+}
+
+async function steamUpdates() {
+  const games = await steamGames();
+  const oldest = Date.now() / 1000 - STEAM_POST_MAX_AGE_DAYS * 86400;
+  const lists = await Promise.allSettled(games.map(async g => {
+    const r = await fetch(`https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=${g.appid}&count=8&feeds=steam_community_announcements`);
+    if (!r.ok) throw new Error('steam news ' + r.status);
+    const d = await r.json();
+    return (d?.appnews?.newsitems || [])
+      .filter(n => n.date >= oldest && /^https:\/\//.test(n.url || ''))
+      .slice(0, STEAM_POSTS_PER_GAME)
+      .map(n => ({
+        title: decode(n.title || '').trim(),
+        link: n.url,
+        img: httpsOnly(steamPostImage(n.contents)) || g.header,
+        summary: steamPostText(n.contents),
+        source: g.name ? g.name : 'Steam',
+        kind: 'update',
+        date: new Date(n.date * 1000).toISOString()
+      }))
+      .filter(n => n.title);
+  }));
+  return lists.flatMap(l => l.status === 'fulfilled' ? l.value : []);
+}
+
 async function news(request, ctx) {
   const cache = caches.default;
-  const key = new Request('https://deal-radar.internal/api/news-v1');
+  const key = new Request('https://deal-radar.internal/api/news-v2');
   const hit = await cache.match(key);
   if (hit) return hit;
-  const results = await Promise.allSettled(NEWS_FEEDS.map(async f => {
-    const r = await fetch(f.url, { headers: { 'user-agent': 'DealRadar/1.0 (+news reader)', accept: 'application/rss+xml, application/xml, text/xml' } });
-    if (!r.ok) throw new Error(f.source + ' ' + r.status);
-    return parseFeed(await r.text(), f.source);
-  }));
+  const results = await Promise.allSettled([
+    ...NEWS_FEEDS.map(async f => {
+      const r = await fetch(f.url, { headers: { 'user-agent': 'DealRadar/1.0 (+news reader)', accept: 'application/rss+xml, application/xml, text/xml' } });
+      if (!r.ok) throw new Error(f.source + ' ' + r.status);
+      return parseFeed(await r.text(), f.source);
+    }),
+    steamUpdates()
+  ]);
   const seen = new Set();
   const items = results.flatMap(r => r.status === 'fulfilled' ? r.value : [])
     .filter(n => { const k = n.title.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; })
     .sort((a, b) => b.date.localeCompare(a.date))
-    .slice(0, 80);
+    .slice(0, NEWS_LIMIT);
   if (!items.length) return json({ items: [] }, 502, 'no-store');
   const res = json({ updated: new Date().toISOString(), items }, 200, 'public, max-age=900');
   ctx?.waitUntil?.(cache.put(key, res.clone()));

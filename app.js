@@ -472,28 +472,15 @@
 })();
 
 // ---------- Gaming news ----------
-// Picture cards with the headline under each picture, from IGN, GameSpot and PC Gamer.
-// Buttons filter by trending games; each card opens the full story on the news site.
+// Picture cards with the headline under each picture, newest first: stories from big news sites
+// plus official update posts from popular Steam games (many of them free). Each card opens the full story.
 (() => {
   const main = document.querySelector('main');
   if (!main) return;
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const safe = u => /^https:\/\//.test(u || '') ? u : '';
-  const TOPICS = [
-    ['GTA 6', /\bgta\s*(vi|6)\b|grand theft auto (vi|6)\b/i],
-    ['Roblox', /roblox/i],
-    ['Fortnite', /fortnite/i],
-    ['Minecraft', /minecraft/i],
-    ['Call of Duty', /call of duty|warzone|black ops/i],
-    ['EA FC', /\bea sports fc\b|\bea fc\b|\bfc 2[0-9]\b/i],
-    ['Pokémon', /pok[eé]mon/i],
-    ['Valorant', /valorant/i],
-    ['PlayStation', /playstation|\bps5\b|\bps plus\b/i],
-    ['Xbox', /xbox|game pass/i],
-    ['Nintendo', /nintendo|switch 2/i]
-  ];
-  const STEP = 9;
-  let items = [], topic = 'All', shown = STEP;
+  const STEP = 12;
+  let items = [], shown = STEP;
 
   const section = document.createElement('section');
   section.className = 'band tight news-band';
@@ -502,11 +489,10 @@
       <div class="news-head">
         <div><h2>Gaming news</h2><p class="note" id="newsNote">Loading the latest stories…</p></div>
       </div>
-      <div class="chips news-topics" id="newsTopics"></div>
       <div class="grid news-grid" id="newsGrid"></div>
     </div>`;
   main.after(section);
-  const grid = section.querySelector('#newsGrid'), topicsEl = section.querySelector('#newsTopics'), note = section.querySelector('#newsNote');
+  const grid = section.querySelector('#newsGrid'), note = section.querySelector('#newsNote');
 
   const ago = iso => {
     const m = Math.max(1, Math.round((Date.now() - new Date(iso)) / 60000));
@@ -516,44 +502,32 @@
     const d = Math.round(h / 24);
     return d + (d === 1 ? ' day ago' : ' days ago');
   };
-  const matches = (n, re) => re.test(n.title + ' ' + n.summary);
 
   function render() {
-    const counts = TOPICS.map(([name, re]) => [name, items.filter(n => matches(n, re)).length]).filter(([, c]) => c > 0).sort((a, b) => b[1] - a[1]);
-    if (topic !== 'All' && !counts.some(([n]) => n === topic)) topic = 'All';
-    topicsEl.innerHTML = [['All', items.length], ...counts].map(([name, c]) =>
-      `<button type="button" data-t="${esc(name)}" aria-pressed="${topic === name}">${esc(name)} (${c})</button>`).join('');
-    const re = TOPICS.find(([n]) => n === topic)?.[1];
-    const list = re ? items.filter(n => matches(n, re)) : items;
-    grid.innerHTML = list.slice(0, shown).map(n => `
+    grid.innerHTML = items.slice(0, shown).map(n => `
       <a class="news-card" href="${esc(safe(n.link))}" target="_blank" rel="noopener">
-        <div class="img${safe(n.img) ? '' : ' noimg'}">${safe(n.img) ? `<img src="${esc(n.img)}" alt="" loading="lazy">` : ''}</div>
+        <div class="img${safe(n.img) ? '' : ' noimg'}">${safe(n.img) ? `<img src="${esc(n.img)}" alt="" loading="lazy">` : ''}${n.kind === 'update' ? '<span class="news-badge">Game update</span>' : ''}</div>
         <div class="news-body">
           <div class="news-meta"><span class="news-src">${esc(n.source)}</span><span>${esc(ago(n.date))}</span></div>
           <h3>${esc(n.title)}</h3>
           ${n.summary ? `<p>${esc(n.summary)}</p>` : ''}
         </div>
-      </a>`).join('') || '<div class="empty">No stories on this game right now.</div>';
+      </a>`).join('');
     section.querySelector('.news-more')?.remove();
-    if (list.length > shown) {
+    if (items.length > shown) {
       const b = document.createElement('button');
-      b.type = 'button'; b.className = 'more news-more'; b.textContent = 'More news';
+      b.type = 'button'; b.className = 'more news-more'; b.textContent = `More news (${items.length - shown})`;
       b.onclick = () => { shown += STEP; render(); };
       grid.after(b);
     }
   }
 
-  topicsEl.addEventListener('click', e => {
-    const b = e.target.closest('button');
-    if (!b) return;
-    topic = b.dataset.t; shown = STEP; render();
-  });
-
   fetch('/api/news').then(r => r.ok ? r.json() : null).then(data => {
     if (!data || !data.items || !data.items.length) { section.remove(); return; }
     items = data.items;
-    const sources = [...new Set(items.map(n => n.source))].join(', ');
-    note.textContent = `Latest stories from ${sources}. Tap a story to read it on their site.`;
+    const sites = [...new Set(items.filter(n => n.kind !== 'update').map(n => n.source))];
+    const updates = items.filter(n => n.kind === 'update').length;
+    note.textContent = `${items.length} stories from ${sites.join(', ')}${updates ? ', plus official game updates from Steam' : ''}. Tap a story to read it in full.`;
     render();
   }).catch(() => section.remove());
 })();

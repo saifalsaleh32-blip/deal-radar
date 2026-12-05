@@ -158,3 +158,5 @@ body{transition:background-color .2s,color .2s}
 .s-playstation{background:#0070d1}
 #psRegion{background:var(--surf)}
 @media(prefers-reduced-motion:reduce){.news-card{transition:none}}
+.news-card .img{position:relative}
+.news-badge{position:absolute;left:10px;top:10px;background:#15161c;color:#fff;font-size:12px;font-weight:700;padding:4px 9px;border-radius:999px}
