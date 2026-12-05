@@ -6,7 +6,7 @@
 
   // CheapShark store ids: 1 = Steam, 25 = Epic Games Store, 8 = Origin / EA app
   // CheapShark store ids: 1 Steam, 25 Epic Games Store, 31 Blizzard / Battle.net, 8 Origin / EA app
-  const STORES = { 1: { key: 'steam', name: 'Steam' }, 25: { key: 'epic', name: 'Epic Games' }, 31: { key: 'battlenet', name: 'Battle.net' }, 8: { key: 'ea', name: 'EA' } };
+  const STORES = { 1: { key: 'steam', name: 'Steam' }, 25: { key: 'epic', name: 'Epic Games' }, 31: { key: 'battlenet', name: 'Battle.net' }, 8: { key: 'ea', name: 'EA' }, ps: { key: 'playstation', name: 'PlayStation' } };
   const PAGE = 24;
 
   let deals = [], freeGames = [], store = 'all', sortBy = 'popular', query = '', shown = PAGE, aiOn = true;
@@ -164,8 +164,65 @@
     finally { steamLoading = false; }
   }
 
+  // ---------- PlayStation Store (UAE, Saudi Arabia or US prices) ----------
+  const PS_REGIONS = { ae: 'UAE', sa: 'Saudi Arabia', us: 'USA' };
+  const PS_PAGE = 60;
+  let psRegion = (() => { try { const r = localStorage.getItem('dr_ps_region'); return PS_REGIONS[r] ? r : 'ae'; } catch { return 'ae'; } })();
+  let psAvailable = false, psNext = 0, psDone = true, psLoading = false, psTotal = 0;
+
+  function psItem(x) {
+    return {
+      id: 'ps-' + x.id,
+      title: x.title,
+      store: 'playstation',
+      sale: x.sale,
+      normal: x.normal,
+      pct: x.pct,
+      saleText: x.saleText,
+      normalText: x.normalText,
+      rating: x.pct,
+      score: 0, steamPct: 0, steamText: x.platforms || '', count: 0,
+      img: x.img, thumb: '',
+      local: true,
+      where: (x.plusOnly ? 'PS Plus price · ' : '') + PS_REGIONS[psRegion] + ' store price',
+      url: x.url
+    };
+  }
+
+  async function psPage(offset) {
+    const r = await fetch(`/api/ps-deals?region=${psRegion}&offset=${offset}&size=${PS_PAGE}`);
+    if (!r.ok) throw new Error('ps ' + r.status);
+    const data = await r.json();
+    if (!data.items) throw new Error('ps empty');
+    psTotal = data.total || psTotal;
+    psNext = data.next || offset + PS_PAGE;
+    psDone = Boolean(data.isLast) || psNext >= psTotal;
+    return data.items.map(psItem);
+  }
+
+  async function morePs() {
+    if (psLoading || psDone || !psAvailable) return false;
+    psLoading = true;
+    try { deals = dedupe([...deals, ...await psPage(psNext)]); return true; }
+    catch { psDone = true; return false; }
+    finally { psLoading = false; }
+  }
+
+  async function switchPsRegion(region) {
+    if (!PS_REGIONS[region] || region === psRegion) return;
+    psRegion = region;
+    try { localStorage.setItem('dr_ps_region', region); } catch {}
+    deals = deals.filter(d => d.store !== 'playstation');
+    psNext = 0; psDone = false; psTotal = 0;
+    $('grid').innerHTML = '<div class="empty">Loading PlayStation deals…</div>';
+    try { deals = dedupe([...deals, ...await psPage(0)]); } catch { psDone = true; }
+    shown = PAGE;
+    render();
+  }
+
   async function loadDeals() {
-    const [steam, epic, bnet, ea] = await Promise.allSettled([steamPage(0), loadEpic(), loadStore('31'), loadStore('8')]);
+    const [steam, epic, bnet, ea, ps] = await Promise.allSettled([steamPage(0), loadEpic(), loadStore('31'), loadStore('8'), psPage(0)]);
+    psAvailable = ps.status === 'fulfilled' && ps.value.length > 0;
     let list = [];
     if (steam.status === 'fulfilled') {
       steamDirect = true;
@@ -176,7 +233,7 @@
       // Steam didn't answer: fall back to CheapShark's Steam deals, then check prices with Steam.
       try { list = await localSteamPrices(await loadStore('1')); } catch { list = []; }
     }
-    for (const r of [epic, bnet, ea]) if (r.status === 'fulfilled') list.push(...r.value);
+    for (const r of [epic, bnet, ea, ps]) if (r.status === 'fulfilled') list.push(...r.value);
     deals = dedupe(list);
     if (!deals.length) throw new Error('no deals');
   }
@@ -229,16 +286,19 @@
     const counts = {};
     for (const s of Object.values(STORES)) counts[s.key] = deals.filter(d => d.store === s.key).length;
     if (steamDirect) counts.steam = Math.max(counts.steam, steamTotal);
-    counts.all = counts.steam + counts.epic + counts.battlenet + counts.ea;
+    if (psAvailable) counts.playstation = Math.max(counts.playstation, psTotal);
+    counts.all = counts.steam + counts.epic + counts.battlenet + counts.ea + counts.playstation;
     const fmtN = n => n.toLocaleString('en-US');
     const best = deals.reduce((a, d) => Math.max(a, d.pct), 0);
-    const under5 = deals.filter(d => d.sale <= 5).length;
+    // "under $5" only counts prices that are in dollars (PlayStation UAE/Saudi prices are in local money)
+    const under5 = deals.filter(d => d.sale <= 5 && !(d.store === 'playstation' && psRegion !== 'us')).length;
+    if ($('psRegion')) $('psRegion').hidden = !(psAvailable && store === 'playstation');
     const nowFree = freeGames.filter(g => g.status === 'now').length;
     $('upd').textContent = `Live · ${fmtN(counts.all)} deals · updated ${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
     $('stats').innerHTML = [[fmtN(counts.all), 'deals'], [best + '%', 'best cut'], [under5, 'under $5'], [nowFree, 'free on Epic']]
       .map(([n, l]) => `<div class="stat"><strong>${esc(n)}</strong><span>${esc(l)}</span></div>`).join('');
 
-    $('seg').innerHTML = ['all', 'steam', 'epic', 'battlenet', 'ea'].filter(k => k === 'all' || counts[k] > 0).map(k =>
+    $('seg').innerHTML = ['all', 'steam', 'playstation', 'epic', 'battlenet', 'ea'].filter(k => k === 'all' || counts[k] > 0).map(k =>
       `<button type="button" data-s="${k}" aria-pressed="${store === k}">${k === 'all' ? 'All stores' : Object.values(STORES).find(s => s.key === k).name} (${fmtN(counts[k])})</button>`).join('');
 
     const top = [...deals].sort((a, b) => b.pct - a.pct).slice(0, 6);
@@ -276,14 +336,15 @@
     // More deals can be fetched while browsing (not searching): Steam from Steam, Epic from CheapShark.
     const steamLeft = steamDirect && steamNext < steamTotal && !query && (store === 'all' || store === 'steam');
     const epicLeft = !epicDone && !query && (store === 'all' || store === 'epic');
-    if (list.length > shown || steamLeft || epicLeft) {
+    const psLeft = psAvailable && !psDone && !query && (store === 'all' || store === 'playstation');
+    if (list.length > shown || steamLeft || epicLeft || psLeft) {
       const b = document.createElement('button');
       b.id = 'more'; b.className = 'more'; b.textContent = 'Show more';
       b.onclick = async () => {
         shown += PAGE;
-        if ((steamLeft || epicLeft) && shown > list.length - PAGE) {
+        if ((steamLeft || epicLeft || psLeft) && shown > list.length - PAGE) {
           b.disabled = true; b.textContent = 'Loading more deals…';
-          await Promise.all([steamLeft ? moreSteam() : null, epicLeft ? moreEpic() : null]);
+          await Promise.all([steamLeft ? moreSteam() : null, epicLeft ? moreEpic() : null, psLeft ? morePs() : null]);
           render();
         } else renderGrid();
       };
@@ -302,7 +363,7 @@
         <h3>${esc(d.title)}</h3>
         ${review ? `<div class="meta">${esc(review)}</div>` : ''}
         <div class="price"><strong>${esc(saleTxt(d))}</strong><s>${esc(normTxt(d))}</s></div>
-        <div class="where">${d.local ? 'Price in your region' : 'US price, may differ in your region'}</div>
+        <div class="where">${esc(d.where || (d.local ? 'Price in your region' : 'US price, may differ in your region'))}</div>
       </div>
     </a>`;
   }
@@ -325,6 +386,11 @@
   }, true);
 
   $('seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; store = b.dataset.s; shown = PAGE; render(); });
+  const regionSel = $('psRegion');
+  if (regionSel) {
+    regionSel.value = psRegion;
+    regionSel.addEventListener('change', e => switchPsRegion(e.target.value));
+  }
   $('sort').addEventListener('change', e => { sortBy = e.target.value; shown = PAGE; renderGrid(); });
   // Search: shows matches already loaded right away, then asks CheapShark for every deal with that name.
   let searchResults = [], searching = false, searchTimer = 0, searchToken = 0;
@@ -403,6 +469,93 @@
       $('briefText').textContent = '';
     }
   })();
+})();
+
+// ---------- Gaming news ----------
+// Picture cards with the headline under each picture, from IGN, GameSpot and PC Gamer.
+// Buttons filter by trending games; each card opens the full story on the news site.
+(() => {
+  const main = document.querySelector('main');
+  if (!main) return;
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const safe = u => /^https:\/\//.test(u || '') ? u : '';
+  const TOPICS = [
+    ['GTA 6', /\bgta\s*(vi|6)\b|grand theft auto (vi|6)\b/i],
+    ['Roblox', /roblox/i],
+    ['Fortnite', /fortnite/i],
+    ['Minecraft', /minecraft/i],
+    ['Call of Duty', /call of duty|warzone|black ops/i],
+    ['EA FC', /\bea sports fc\b|\bea fc\b|\bfc 2[0-9]\b/i],
+    ['Pokémon', /pok[eé]mon/i],
+    ['Valorant', /valorant/i],
+    ['PlayStation', /playstation|\bps5\b|\bps plus\b/i],
+    ['Xbox', /xbox|game pass/i],
+    ['Nintendo', /nintendo|switch 2/i]
+  ];
+  const STEP = 9;
+  let items = [], topic = 'All', shown = STEP;
+
+  const section = document.createElement('section');
+  section.className = 'band tight news-band';
+  section.id = 'news';
+  section.innerHTML = `<div class="wrap">
+      <div class="news-head">
+        <div><h2>Gaming news</h2><p class="note" id="newsNote">Loading the latest stories…</p></div>
+      </div>
+      <div class="chips news-topics" id="newsTopics"></div>
+      <div class="grid news-grid" id="newsGrid"></div>
+    </div>`;
+  main.after(section);
+  const grid = section.querySelector('#newsGrid'), topicsEl = section.querySelector('#newsTopics'), note = section.querySelector('#newsNote');
+
+  const ago = iso => {
+    const m = Math.max(1, Math.round((Date.now() - new Date(iso)) / 60000));
+    if (m < 60) return m + ' min ago';
+    const h = Math.round(m / 60);
+    if (h < 24) return h + (h === 1 ? ' hour ago' : ' hours ago');
+    const d = Math.round(h / 24);
+    return d + (d === 1 ? ' day ago' : ' days ago');
+  };
+  const matches = (n, re) => re.test(n.title + ' ' + n.summary);
+
+  function render() {
+    const counts = TOPICS.map(([name, re]) => [name, items.filter(n => matches(n, re)).length]).filter(([, c]) => c > 0).sort((a, b) => b[1] - a[1]);
+    if (topic !== 'All' && !counts.some(([n]) => n === topic)) topic = 'All';
+    topicsEl.innerHTML = [['All', items.length], ...counts].map(([name, c]) =>
+      `<button type="button" data-t="${esc(name)}" aria-pressed="${topic === name}">${esc(name)} (${c})</button>`).join('');
+    const re = TOPICS.find(([n]) => n === topic)?.[1];
+    const list = re ? items.filter(n => matches(n, re)) : items;
+    grid.innerHTML = list.slice(0, shown).map(n => `
+      <a class="news-card" href="${esc(safe(n.link))}" target="_blank" rel="noopener">
+        <div class="img${safe(n.img) ? '' : ' noimg'}">${safe(n.img) ? `<img src="${esc(n.img)}" alt="" loading="lazy">` : ''}</div>
+        <div class="news-body">
+          <div class="news-meta"><span class="news-src">${esc(n.source)}</span><span>${esc(ago(n.date))}</span></div>
+          <h3>${esc(n.title)}</h3>
+          ${n.summary ? `<p>${esc(n.summary)}</p>` : ''}
+        </div>
+      </a>`).join('') || '<div class="empty">No stories on this game right now.</div>';
+    section.querySelector('.news-more')?.remove();
+    if (list.length > shown) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'more news-more'; b.textContent = 'More news';
+      b.onclick = () => { shown += STEP; render(); };
+      grid.after(b);
+    }
+  }
+
+  topicsEl.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    topic = b.dataset.t; shown = STEP; render();
+  });
+
+  fetch('/api/news').then(r => r.ok ? r.json() : null).then(data => {
+    if (!data || !data.items || !data.items.length) { section.remove(); return; }
+    items = data.items;
+    const sources = [...new Set(items.map(n => n.source))].join(', ');
+    note.textContent = `Latest stories from ${sources}. Tap a story to read it on their site.`;
+    render();
+  }).catch(() => section.remove());
 })();
 
 // ---------- Support (Ko-fi tips) ----------

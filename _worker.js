@@ -5,6 +5,8 @@
 //   /api/epic-free       Epic Games Store free games, now and coming up
 //   /api/ask             AI briefing and questions (needs ANTHROPIC_API_KEY; off without it)
 //   /api/rating          visitor star ratings (needs a D1 database connected as DB)
+//   /api/news            latest gaming news (IGN, GameSpot, PC Gamer) with pictures
+//   /api/ps-deals        PlayStation Store deals for the UAE, Saudi Arabia or the US
 
 const SECURITY_HEADERS = {
   // What the browser may load: our own files, Google Fonts, game pictures over https,
@@ -245,8 +247,141 @@ async function rating(request, url, env) {
   }
 }
 
+// ---------- /api/news ----------
+// Latest gaming news from big news sites' public feeds: picture, headline, a short summary,
+// source and time, linking to the full story on the original site. Kept for 15 minutes.
+const NEWS_FEEDS = [
+  { source: 'IGN', url: 'https://feeds.feedburner.com/ign/games-all' },
+  { source: 'GameSpot', url: 'https://www.gamespot.com/feeds/news/' },
+  { source: 'PC Gamer', url: 'https://www.pcgamer.com/rss/' }
+];
+
+const stripCdata = s => String(s || '').replace(/^\s*<!\[CDATA\[/, '').replace(/\]\]>\s*$/, '');
+// Some feeds send their HTML escaped (&lt;p&gt;), so unescape once before removing tags.
+const textOf = html => decode(decode(stripCdata(html)).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&#8217;|&rsquo;/g, "'").replace(/&#8216;|&lsquo;/g, "'").replace(/&#822[01];|&[lr]dquo;/g, '"').replace(/&#8211;|&ndash;/g, '-').replace(/&#8212;|&mdash;/g, '-').replace(/&#8230;|&hellip;/g, '...').replace(/\s+/g, ' '));
+const tag = (xml, name) => { const m = xml.match(new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, 'i')); return m ? m[1] : ''; };
+const attr = (xml, name, a) => { const m = xml.match(new RegExp(`<${name}\\s[^>]*?${a}="([^"]+)"`, 'i')); return m ? decode(m[1]) : ''; };
+
+function parseFeed(xml, source) {
+  const items = xml.split(/<item[\s>]/i).slice(1).slice(0, 30);
+  const out = [];
+  for (const raw of items) {
+    const it = raw.split(/<\/item>/i)[0];
+    const title = textOf(tag(it, 'title'));
+    const link = textOf(tag(it, 'link')) || attr(it, 'link', 'href');
+    if (!title || !/^https:\/\//.test(link)) continue;
+    let img = attr(it, 'media:content', 'url') || attr(it, 'media:thumbnail', 'url');
+    if (!img) { const enc = it.match(/<enclosure\s[^>]*url="([^"]+)"[^>]*type="image/i); if (enc) img = decode(enc[1]); }
+    if (!img) { const m = decode(stripCdata(tag(it, 'description') + tag(it, 'content:encoded'))).match(/<img[^>]+src="([^"]+)"/i); if (m) img = decode(m[1]); }
+    let summary = textOf(tag(it, 'description'));
+    if (summary.length > 180) summary = summary.slice(0, 177).replace(/\s+\S*$/, '') + '...';
+    const date = new Date(textOf(tag(it, 'pubDate')) || textOf(tag(it, 'dc:date')) || Date.now());
+    out.push({ title, link, img: /^https:\/\//.test(img) ? img : '', summary, source, date: isNaN(date) ? new Date().toISOString() : date.toISOString() });
+  }
+  return out;
+}
+
+async function news(request, ctx) {
+  const cache = caches.default;
+  const key = new Request('https://deal-radar.internal/api/news-v1');
+  const hit = await cache.match(key);
+  if (hit) return hit;
+  const results = await Promise.allSettled(NEWS_FEEDS.map(async f => {
+    const r = await fetch(f.url, { headers: { 'user-agent': 'DealRadar/1.0 (+news reader)', accept: 'application/rss+xml, application/xml, text/xml' } });
+    if (!r.ok) throw new Error(f.source + ' ' + r.status);
+    return parseFeed(await r.text(), f.source);
+  }));
+  const seen = new Set();
+  const items = results.flatMap(r => r.status === 'fulfilled' ? r.value : [])
+    .filter(n => { const k = n.title.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; })
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 80);
+  if (!items.length) return json({ items: [] }, 502, 'no-store');
+  const res = json({ updated: new Date().toISOString(), items }, 200, 'public, max-age=900');
+  ctx?.waitUntil?.(cache.put(key, res.clone()));
+  return res;
+}
+
+// ---------- /api/ps-deals ----------
+// PlayStation Store deals for one region (ae = UAE, sa = Saudi Arabia, us = USA), read from the
+// data the PlayStation Store website itself uses. Not an official API: if Sony blocks or changes it,
+// this answers 502 and the page simply hides the PlayStation tab.
+const PS_REGIONS = { ae: 'en-ae', sa: 'en-sa', us: 'en-us' };
+const PS_DEALS_CATEGORY = '3f772501-f6f8-49b7-abac-874a88ca4897';
+const PS_QUERY_HASH = '9845afc0dbaab4965f6563fffc703f588c8e76792000e8610843b8d3ee9c4c09';
+const PS_IMAGE_ROLES = ['FOUR_BY_THREE_BANNER', 'LANDSCAPE_BANNER', 'BACKGROUND', 'GAMEHUB_COVER_ART', 'MASTER'];
+
+async function psDeals(request, url, ctx) {
+  const region = PS_REGIONS[(url.searchParams.get('region') || 'ae').toLowerCase()] ? (url.searchParams.get('region') || 'ae').toLowerCase() : 'ae';
+  const locale = PS_REGIONS[region];
+  const offset = Math.min(Math.max(parseInt(url.searchParams.get('offset') || '0', 10) || 0, 0), 5000);
+  const size = Math.min(Math.max(parseInt(url.searchParams.get('size') || '60', 10) || 60, 1), 100);
+
+  const cache = caches.default;
+  const key = new Request(`https://deal-radar.internal/api/ps-deals-v1/${region}/${offset}/${size}`);
+  const hit = await cache.match(key);
+  if (hit) return hit;
+
+  const ask = sortBy => {
+    const variables = { id: PS_DEALS_CATEGORY, pageArgs: { size, offset }, sortBy, filterBy: [], facetOptions: [] };
+    const extensions = { persistedQuery: { version: 1, sha256Hash: PS_QUERY_HASH } };
+    const u = 'https://web.np.playstation.com/api/graphql/v1/op?operationName=categoryGridRetrieve'
+      + '&variables=' + encodeURIComponent(JSON.stringify(variables))
+      + '&extensions=' + encodeURIComponent(JSON.stringify(extensions));
+    return fetch(u, { headers: {
+      'x-psn-store-locale-override': locale,
+      'content-type': 'application/json',
+      'accept': 'application/json',
+      'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
+    } });
+  };
+
+  try {
+    let r = await ask(null); // the store's own default order
+    let data = r.ok ? await r.json() : null;
+    if (!data?.data?.categoryGridRetrieve) {
+      r = await ask({ name: 'productReleaseDate', isAscending: false });
+      data = r.ok ? await r.json() : null;
+    }
+    const grid = data?.data?.categoryGridRetrieve;
+    if (!grid) {
+      const why = data?.errors?.[0]?.message || ('status ' + r.status);
+      return json({ region, error: 'PlayStation did not answer: ' + why, items: [] }, 502, 'no-store');
+    }
+    const items = [];
+    for (const p of grid.products || []) {
+      const price = p.price || {};
+      const pct = num(price.discountText);
+      if (!p.name || !pct || price.isFree) continue;
+      const media = p.media || [];
+      const pic = PS_IMAGE_ROLES.map(role => media.find(m => m.role === role && m.type === 'IMAGE')).find(Boolean) || media.find(m => m.type === 'IMAGE');
+      items.push({
+        id: String(p.id || ''),
+        title: p.name,
+        pct,
+        saleText: price.discountedPrice || '',
+        normalText: price.basePrice || '',
+        sale: num(price.discountedPrice),
+        normal: num(price.basePrice),
+        plusOnly: Boolean(price.isTiedToSubscription),
+        platforms: (p.platforms || []).join(' / '),
+        img: /^https:\/\//.test(pic?.url || '') ? pic.url : '',
+        url: `https://store.playstation.com/${locale}/product/${encodeURIComponent(p.id || '')}`
+      });
+    }
+    const info = grid.pageInfo || {};
+    const res = json({ region, total: Number(info.totalCount) || items.length, offset, next: offset + (grid.products || []).length, isLast: Boolean(info.isLast), items }, 200, 'public, max-age=1800');
+    ctx?.waitUntil?.(cache.put(key, res.clone()));
+    return res;
+  } catch (e) {
+    return json({ region, error: 'PlayStation request failed', items: [] }, 502, 'no-store');
+  }
+}
+
 // ---------- router ----------
 const ROUTES = {
+  '/api/news': (req, url, env, ctx) => news(req, ctx),
+  '/api/ps-deals': (req, url, env, ctx) => psDeals(req, url, ctx),
   '/api/steam-specials': (req, url) => steamSpecials(req, url),
   '/api/steam-prices': (req, url) => steamPrices(req, url),
   '/api/epic-free': () => epicFree(),
@@ -261,10 +396,10 @@ function withSecurity(res) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const route = ROUTES[url.pathname.replace(/\/+$/, '')];
-    if (route) return withSecurity(await route(request, url, env));
+    if (route) return withSecurity(await route(request, url, env, ctx));
     if (url.pathname.startsWith('/api/')) return withSecurity(json({ error: 'not found' }, 404, 'no-store'));
     // Keep the server's own source and the old Netlify files private.
     if (/^\/(netlify|functions)\//.test(url.pathname) || /^\/(netlify\.toml|_worker\.js)$/.test(url.pathname)) {
