@@ -35,11 +35,12 @@
     return r.json();
   }
 
-  async function loadStore(id) {
-    // Two lists per store: best-value deals, and big (AAA) games on sale.
-    const lists = await Promise.allSettled([fetchRows(id, '&sortBy=Deal%20Rating'), fetchRows(id, '&AAA=1&sortBy=Savings')]);
-    const rows = lists.flatMap(l => l.status === 'fulfilled' ? l.value : []);
-    return rows.map(d => ({
+  const STORE_BY_ID = { 1: '1', 25: '25', 8: '8' };
+
+  function mapRow(d) {
+    const id = STORE_BY_ID[d.storeID];
+    if (!id) return null;
+    return {
       id: d.dealID,
       title: d.title,
       store: STORES[id].key,
@@ -56,33 +57,57 @@
       appId: id === '1' ? (d.steamAppID || '') : '',
       local: false,
       url: storeLink(id, d)
-    })).filter(d => d.pct >= 10 && d.sale > 0 && popular(d));
+    };
+  }
+
+  function dedupe(list) {
+    const seen = new Set();
+    return list.filter(d => {
+      const k = d.store + '|' + d.title.toLowerCase();
+      if (seen.has(k)) return false; seen.add(k); return true;
+    });
+  }
+
+  async function loadStore(id) {
+    // Three lists per store: best value, big (AAA) games, and the most-reviewed (popular) games.
+    const lists = await Promise.allSettled([
+      fetchRows(id, '&sortBy=Deal%20Rating'),
+      fetchRows(id, '&AAA=1&sortBy=Savings'),
+      fetchRows(id, '&sortBy=Reviews')
+    ]);
+    return lists.flatMap(l => l.status === 'fulfilled' ? l.value : [])
+      .map(mapRow).filter(d => d && d.pct >= 10 && d.sale > 0 && popular(d));
   }
 
   async function loadDeals() {
     const results = await Promise.allSettled(Object.keys(STORES).map(id => loadStore(id)));
-    const seen = new Set();
-    deals = results.flatMap(r => r.status === 'fulfilled' ? r.value : []).filter(d => {
-      const k = d.store + '|' + d.title.toLowerCase();
-      if (seen.has(k)) return false; seen.add(k); return true;
-    });
+    deals = dedupe(results.flatMap(r => r.status === 'fulfilled' ? r.value : []));
     if (!deals.length) throw new Error('no deals');
-    await localSteamPrices();
+    deals = await localSteamPrices(deals);
+  }
+
+  // Searches every deal on CheapShark by name, not just the ones already loaded.
+  async function searchDeals(q) {
+    const url = `https://www.cheapshark.com/api/1.0/deals?storeID=1,25,8&onSale=1&pageSize=60&title=${encodeURIComponent(q)}`;
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('search ' + r.status);
+    const rows = (await r.json()).map(mapRow).filter(d => d && d.pct >= 10 && d.sale > 0);
+    return localSteamPrices(dedupe(rows));
   }
 
   // Swaps CheapShark's US prices for Steam's own prices in the visitor's country.
   // Games not discounted in that country are removed.
-  async function localSteamPrices() {
-    const ids = [...new Set(deals.filter(d => d.appId).map(d => d.appId))];
-    if (!ids.length) return;
+  async function localSteamPrices(list) {
+    const ids = [...new Set(list.filter(d => d.appId).map(d => d.appId))];
+    if (!ids.length) return list;
     const chunks = [];
     for (let i = 0; i < ids.length; i += 90) chunks.push(ids.slice(i, i + 90));
     const res = await Promise.allSettled(chunks.map(c => fetch('/api/steam-prices?ids=' + c.join(',')).then(r => r.ok ? r.json() : null)));
     const prices = {};
     let got = false;
     for (const r of res) if (r.status === 'fulfilled' && r.value) { Object.assign(prices, r.value.prices); got = true; }
-    if (!got) return; // keep US prices if Steam didn't answer
-    deals = deals.filter(d => {
+    if (!got) return list; // keep US prices if Steam didn't answer
+    return list.filter(d => {
       if (!d.appId) return true;
       const p = prices[d.appId];
       if (!p) return true;
@@ -132,15 +157,18 @@
   }
 
   function filtered() {
-    let list = store === 'all' ? deals : deals.filter(d => d.store === store);
-    if (query) list = list.filter(d => d.title.toLowerCase().includes(query));
+    let list = query ? dedupe([...deals.filter(d => d.title.toLowerCase().includes(query)), ...searchResults]) : deals;
+    if (store !== 'all') list = list.filter(d => d.store === store);
     const cmp = { rating: (a, b) => b.rating - a.rating, pct: (a, b) => b.pct - a.pct, price: (a, b) => a.sale - b.sale, score: (a, b) => (b.score || b.steamPct) - (a.score || a.steamPct) }[sortBy];
     return [...list].sort(cmp);
   }
 
   function renderGrid() {
     const list = filtered();
-    if (!list.length) { $('grid').innerHTML = '<div class="empty">No deals match. Try another store or search.</div>'; $('more')?.remove(); return; }
+    if (!list.length) {
+      $('grid').innerHTML = `<div class="empty">${searching ? 'Searching all deals…' : query ? 'No deals on this game right now.' : 'No deals match. Try another store.'}</div>`;
+      $('more')?.remove(); return;
+    }
     $('grid').innerHTML = list.slice(0, shown).map(card).join('');
     $('more')?.remove();
     if (list.length > shown) {
@@ -177,7 +205,21 @@
 
   $('seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; store = b.dataset.s; shown = PAGE; render(); });
   $('sort').addEventListener('change', e => { sortBy = e.target.value; shown = PAGE; renderGrid(); });
-  $('search').addEventListener('input', e => { query = e.target.value.trim().toLowerCase(); shown = PAGE; renderGrid(); });
+  // Search: shows matches already loaded right away, then asks CheapShark for every deal with that name.
+  let searchResults = [], searching = false, searchTimer = 0, searchToken = 0;
+  $('search').addEventListener('input', e => {
+    query = e.target.value.trim().toLowerCase(); shown = PAGE;
+    searchResults = []; clearTimeout(searchTimer);
+    searching = query.length >= 2;
+    renderGrid();
+    if (!searching) return;
+    const token = ++searchToken;
+    searchTimer = setTimeout(async () => {
+      try { const found = await searchDeals(query); if (token === searchToken) searchResults = found; }
+      catch { if (token === searchToken) searchResults = []; }
+      if (token === searchToken) { searching = false; renderGrid(); }
+    }, 400);
+  });
 
   // ---------- AI ----------
   function dealText() {
