@@ -184,7 +184,8 @@
       score: 0, steamPct: 0, steamText: x.platforms || '', count: 0,
       img: x.img, thumb: '',
       local: true,
-      where: (x.plusOnly ? 'PS Plus price · ' : '') + PS_REGIONS[psRegion] + ' store price',
+      where: x.pct ? (x.plusOnly ? 'PS Plus price · ' : '') + PS_REGIONS[psRegion] + ' store price'
+        : (x.isFree ? 'Free to play' : 'Not on sale right now') + ' · ' + PS_REGIONS[psRegion] + ' store',
       url: x.url
     };
   }
@@ -239,16 +240,44 @@
   }
 
   // Searches every deal by name: Steam directly, Epic and EA through CheapShark.
-  async function searchDeals(q) {
-    const [steam, other] = await Promise.allSettled([
+  // Understands short names and numbers: "gta6" -> "grand theft auto 6" / "grand theft auto vi".
+  const ALIASES = { gta: 'grand theft auto', cod: 'call of duty', rdr: 'red dead redemption', fc: 'ea sports fc',
+    tlou: 'the last of us', gow: 'god of war', ac: "assassin's creed", nfs: 'need for speed', re: 'resident evil',
+    mw: 'modern warfare', bo: 'black ops', botw: 'breath of the wild', mk: 'mortal kombat', sf: 'street fighter' };
+  const ROMAN = { 1: 'i', 2: 'ii', 3: 'iii', 4: 'iv', 5: 'v', 6: 'vi', 7: 'vii', 8: 'viii', 9: 'ix', 10: 'x' };
+  const normKey = t => String(t).toLowerCase().replace(/[™®©]/g, '').replace(/[^a-z0-9]+/g, '');
+  function searchForms(q) {
+    const words = q.toLowerCase().replace(/([a-z])(\d)/g, '$1 $2').replace(/(\d)([a-z])/g, '$1 $2').split(/[^a-z0-9']+/).filter(Boolean);
+    const expanded = words.map(w => ALIASES[w] || w).join(' ');
+    const roman = expanded.split(' ').map(w => ROMAN[w] || w).join(' ');
+    return { term: expanded || q, romanTerm: roman !== expanded ? roman : '', keys: [...new Set([q, words.join(' '), expanded, roman].map(normKey))].filter(k => k.length >= 2) };
+  }
+  let queryKeys = [];
+  const matchesQuery = d => { const t = normKey(d.title); return queryKeys.some(k => t.includes(k)); };
+
+  // Whole PlayStation Store search (sale or not), in the chosen PS region.
+  async function psSearchItems(term) {
+    const r = await fetch(`/api/ps-search?region=${psRegion}&q=${encodeURIComponent(term)}`);
+    if (!r.ok) throw new Error('ps search ' + r.status);
+    return ((await r.json()).items || []).map(psItem);
+  }
+
+  async function searchDeals(raw) {
+    const { term, romanTerm } = searchForms(raw);
+    const q = term;
+    const [steam, other, ps, psRoman] = await Promise.allSettled([
       steamPage(0, q),
       fetch(`https://www.cheapshark.com/api/1.0/deals?storeID=${steamDirect ? '25,31,8' : '1,25,31,8'}&onSale=1&pageSize=60&title=${encodeURIComponent(q)}`)
-        .then(r => r.ok ? r.json() : [])
+        .then(r => r.ok ? r.json() : []),
+      psAvailable ? psSearchItems(term) : Promise.resolve([]),
+      psAvailable && romanTerm ? psSearchItems(romanTerm) : Promise.resolve([])
     ]);
     const steamList = steam.status === 'fulfilled' ? steam.value.items.map(steamItem) : [];
     let otherList = other.status === 'fulfilled' ? other.value.map(mapRow).filter(d => d && d.pct >= 10 && d.sale > 0) : [];
     otherList = await localSteamPrices(otherList);
-    return dedupe([...steamList, ...otherList]);
+    const psList = [ps, psRoman].flatMap(r => r.status === 'fulfilled' ? r.value : []);
+    // Keep only results that really match what was typed (store searches can be loose).
+    return dedupe([...steamList, ...otherList, ...psList]).filter(matchesQuery);
   }
 
   // Swaps CheapShark's US prices for Steam's own prices in the visitor's country.
@@ -319,7 +348,7 @@
   }
 
   function filtered() {
-    let list = query ? dedupe([...deals.filter(d => d.title.toLowerCase().includes(query)), ...searchResults]) : deals;
+    let list = query ? dedupe([...deals.filter(matchesQuery), ...searchResults]) : deals;
     if (store !== 'all') list = list.filter(d => d.store === store);
     const cmp = { popular: (a, b) => (b.count - a.count) || (b.score - a.score) || (b.rating - a.rating), rating: (a, b) => b.rating - a.rating, pct: (a, b) => b.pct - a.pct, price: (a, b) => a.sale - b.sale, score: (a, b) => (b.score || b.steamPct) - (a.score || a.steamPct) }[sortBy];
     return [...list].sort(cmp);
@@ -354,15 +383,15 @@
 
   function card(d) {
     const s = Object.values(STORES).find(x => x.key === d.store);
-    const review = d.score ? `Metacritic ${d.score}` : d.steamText ? `${d.steamText} (${d.steamPct}%)` : '';
+    const review = d.score ? `Metacritic ${d.score}` : d.steamText ? (d.steamPct ? `${d.steamText} (${d.steamPct}%)` : d.steamText) : '';
     return `<a class="card" href="${esc(d.url)}" target="_blank" rel="noopener">
       <div class="img"><img src="${esc(safe(d.img))}" alt="" loading="lazy" data-fallback="${esc(safe(d.thumb))}"></div>
-      <div class="tag">-${d.pct}%</div>
+      ${d.pct ? `<div class="tag">-${d.pct}%</div>` : ''}
       <div class="body">
         <span class="store s-${d.store}">${esc(s.name)}</span>
         <h3>${esc(d.title)}</h3>
         ${review ? `<div class="meta">${esc(review)}</div>` : ''}
-        <div class="price"><strong>${esc(saleTxt(d))}</strong><s>${esc(normTxt(d))}</s></div>
+        <div class="price"><strong>${esc(saleTxt(d))}</strong>${d.pct ? `<s>${esc(normTxt(d))}</s>` : ''}</div>
         <div class="where">${esc(d.where || (d.local ? 'Price in your region' : 'US price, may differ in your region'))}</div>
       </div>
     </a>`;
@@ -392,10 +421,11 @@
     regionSel.addEventListener('change', e => switchPsRegion(e.target.value));
   }
   $('sort').addEventListener('change', e => { sortBy = e.target.value; shown = PAGE; renderGrid(); });
-  // Search: shows matches already loaded right away, then asks CheapShark for every deal with that name.
+  // Search: shows matches already loaded right away, then asks Steam, CheapShark and the PlayStation Store.
   let searchResults = [], searching = false, searchTimer = 0, searchToken = 0;
   $('search').addEventListener('input', e => {
     query = e.target.value.trim().toLowerCase(); shown = PAGE;
+    queryKeys = query ? searchForms(query).keys : [];
     searchResults = []; clearTimeout(searchTimer);
     searching = query.length >= 2;
     renderGrid();

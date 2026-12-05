@@ -7,6 +7,7 @@
 //   /api/rating          visitor star ratings (needs a D1 database connected as DB)
 //   /api/news            gaming news with pictures: news sites plus official Steam game update posts
 //   /api/ps-deals        PlayStation Store deals for the UAE, Saudi Arabia or the US
+//   /api/ps-search       search the whole PlayStation Store by name (sale or not)
 
 const SECURITY_HEADERS = {
   // What the browser may load: our own files, Google Fonts, game pictures over https,
@@ -459,8 +460,79 @@ async function psDeals(request, url, ctx) {
   }
 }
 
+// ---------- /api/ps-search ----------
+// Searches the whole PlayStation Store (not just deals) using the store website's own search,
+// so a game shows up even when it isn't on sale. Same "not an official API" caveat as above.
+const PS_SEARCH_HASH = '4df6284f982e57bec70f23c77e2c219dc792eb19af7fb3d3a81767aa3f1958aa';
+
+function psProduct(p, locale) {
+  const price = p.price || p.webctas?.[0]?.price || {};
+  const media = p.media || [];
+  const pic = PS_IMAGE_ROLES.map(role => media.find(m => m.role === role && m.type === 'IMAGE')).find(Boolean) || media.find(m => m.type === 'IMAGE');
+  const id = String(p.id || '');
+  return {
+    id,
+    title: p.name || p.invariantName || '',
+    pct: num(price.discountText),
+    saleText: price.discountedPrice || price.basePrice || '',
+    normalText: price.basePrice || '',
+    sale: num(price.discountedPrice || price.basePrice),
+    normal: num(price.basePrice),
+    isFree: Boolean(price.isFree),
+    plusOnly: Boolean(price.isTiedToSubscription),
+    platforms: (p.platforms || []).join(' / '),
+    img: /^https:\/\//.test(pic?.url || '') ? pic.url : '',
+    url: id ? `https://store.playstation.com/${locale}/product/${encodeURIComponent(id)}` : `https://store.playstation.com/${locale}/search/${encodeURIComponent(p.name || '')}`
+  };
+}
+
+async function psSearch(request, url, ctx) {
+  const region = PS_REGIONS[(url.searchParams.get('region') || 'ae').toLowerCase()] ? (url.searchParams.get('region') || 'ae').toLowerCase() : 'ae';
+  const locale = PS_REGIONS[region];
+  const q = (url.searchParams.get('q') || '').trim().slice(0, 80);
+  if (q.length < 2) return json({ region, items: [] });
+
+  const cache = caches.default;
+  const key = new Request(`https://deal-radar.internal/api/ps-search-v1/${region}/${encodeURIComponent(q.toLowerCase())}`);
+  const hit = await cache.match(key);
+  if (hit) return hit;
+
+  const [lang, country] = locale.split('-');
+  const displayLocale = `${lang}-${country.toUpperCase()}`;
+  // The store has used slightly different search settings over time; try the known ones in turn.
+  const variants = [
+    { searchTerm: q, searchContext: 'MobileUniversalSearchGame', displayTitleLocale: displayLocale, pageArgs: { size: 50, offset: 0 } },
+    { searchTerm: q, searchContext: 'MobileUniversalSearchGame', displayTitleLocale: displayLocale },
+    { searchTerm: q, pageArgs: { size: 50, offset: 0 } }
+  ];
+  let lastWhy = '';
+  for (const variables of variants) {
+    try {
+      const u = 'https://web.np.playstation.com/api/graphql/v1/op?operationName=getSearchResults'
+        + '&variables=' + encodeURIComponent(JSON.stringify(variables))
+        + '&extensions=' + encodeURIComponent(JSON.stringify({ persistedQuery: { version: 1, sha256Hash: PS_SEARCH_HASH } }));
+      const r = await fetch(u, { headers: {
+        'x-psn-store-locale-override': locale,
+        'content-type': 'application/json',
+        'accept': 'application/json',
+        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
+      } });
+      const data = r.ok ? await r.json() : null;
+      const root = data?.data?.universalSearch;
+      const list = root?.results || root?.searchResults || root?.products || root?.concepts || [];
+      if (!Array.isArray(list) || !root) { lastWhy = data?.errors?.[0]?.message || ('status ' + r.status); continue; }
+      const items = list.map(p => psProduct(p.product || p.defaultProduct || p, locale)).filter(x => x.title);
+      const res = json({ region, q, items }, 200, 'public, max-age=1800');
+      ctx?.waitUntil?.(cache.put(key, res.clone()));
+      return res;
+    } catch (e) { lastWhy = 'request failed'; }
+  }
+  return json({ region, q, error: 'PlayStation search did not answer: ' + lastWhy, items: [] }, 502, 'no-store');
+}
+
 // ---------- router ----------
 const ROUTES = {
+  '/api/ps-search': (req, url, env, ctx) => psSearch(req, url, ctx),
   '/api/news': (req, url, env, ctx) => news(req, ctx),
   '/api/ps-deals': (req, url, env, ctx) => psDeals(req, url, ctx),
   '/api/steam-specials': (req, url) => steamSpecials(req, url),
