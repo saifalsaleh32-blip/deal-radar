@@ -31,10 +31,10 @@ export default async (req, context) => {
     for (const row of rows) {
       const appId = (row.match(/data-ds-appid="([^"]*)"/) || [])[1] || '';
       if (!/^\d+$/.test(appId)) continue; // skip bundles and packages
-      const title = decode((row.match(/<span class="title">([^<]*)<\/span>/) || [])[1]);
-      const pct = num((row.match(/class="discount_pct">\s*-?(\d+)%/) || [])[1]);
-      const normalText = decode((row.match(/class="discount_original_price">([^<]*)</) || [])[1]);
-      const saleText = decode((row.match(/class="discount_final_price">([^<]*)</) || [])[1]);
+      const title = decode((row.match(/class="title"[^>]*>([^<]*)</) || [])[1]);
+      const pct = num((row.match(/class="discount_pct"[^>]*>\s*-?(\d+)\s*%/) || [])[1] || (row.match(/data-discount="(\d+)"/) || [])[1]);
+      const normalText = decode((row.match(/class="discount_original_price"[^>]*>([^<]*)</) || [])[1]);
+      const saleText = decode((row.match(/class="discount_final_price"[^>]*>([^<]*)</) || [])[1]);
       const cents = (row.match(/data-price-final="(\d+)"/) || [])[1];
       if (!title || !pct || !saleText) continue;
       const tip = decode((row.match(/data-tooltip-html="([^"]*)"/) || [])[1]);
