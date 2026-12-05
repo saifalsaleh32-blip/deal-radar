@@ -1,4 +1,5 @@
-// Deal Radar: live deals from CheapShark (Steam, Epic, EA) + Epic free games + AI briefing.
+// Deal Radar: live Steam deals straight from Steam, Epic and EA deals from CheapShark,
+// Epic free games, and an AI briefing.
 (() => {
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -79,20 +80,81 @@
       .map(mapRow).filter(d => d && d.pct >= 10 && d.sale > 0 && popular(d));
   }
 
-  async function loadDeals() {
-    const results = await Promise.allSettled(Object.keys(STORES).map(id => loadStore(id)));
-    deals = dedupe(results.flatMap(r => r.status === 'fulfilled' ? r.value : []));
-    if (!deals.length) throw new Error('no deals');
-    deals = await localSteamPrices(deals);
+  // ---------- Steam, straight from Steam's store (local prices, popularity order) ----------
+  const STEAM_PAGE = 100;
+  let steamNext = 0, steamTotal = 0, steamLoading = false, steamDirect = false;
+
+  function steamItem(x) {
+    return {
+      id: 'steam-' + x.appId,
+      title: x.title,
+      store: 'steam',
+      sale: x.sale,
+      normal: x.normal,
+      pct: x.pct,
+      saleText: x.saleText,
+      normalText: x.normalText,
+      rating: Math.round(x.pct * (x.steamPct || 50) / 10),
+      score: 0,
+      steamPct: x.steamPct,
+      steamText: x.reviewText,
+      count: x.count,
+      img: `https://cdn.cloudflare.steamstatic.com/steam/apps/${x.appId}/header.jpg`,
+      thumb: '',
+      appId: x.appId,
+      local: true,
+      url: `https://store.steampowered.com/app/${x.appId}/`
+    };
   }
 
-  // Searches every deal on CheapShark by name, not just the ones already loaded.
+  async function steamPage(start, term) {
+    const r = await fetch(`/api/steam-specials?start=${start}&count=${STEAM_PAGE}` + (term ? '&term=' + encodeURIComponent(term) : ''));
+    if (!r.ok) throw new Error('steam ' + r.status);
+    const data = await r.json();
+    if (!data.items || !data.items.length) throw new Error('steam empty');
+    return data;
+  }
+
+  async function moreSteam() {
+    if (steamLoading || !steamDirect || steamNext >= steamTotal) return false;
+    steamLoading = true;
+    try {
+      const data = await steamPage(steamNext);
+      steamNext += STEAM_PAGE;
+      deals = dedupe([...deals, ...data.items.map(steamItem)]);
+      return true;
+    } catch { return false; }
+    finally { steamLoading = false; }
+  }
+
+  async function loadDeals() {
+    const [steam, epic, ea] = await Promise.allSettled([steamPage(0), loadStore('25'), loadStore('8')]);
+    let list = [];
+    if (steam.status === 'fulfilled') {
+      steamDirect = true;
+      steamTotal = steam.value.total;
+      steamNext = STEAM_PAGE;
+      list = steam.value.items.map(steamItem);
+    } else {
+      // Steam didn't answer: fall back to CheapShark's Steam deals, then check prices with Steam.
+      try { list = await localSteamPrices(await loadStore('1')); } catch { list = []; }
+    }
+    for (const r of [epic, ea]) if (r.status === 'fulfilled') list.push(...r.value);
+    deals = dedupe(list);
+    if (!deals.length) throw new Error('no deals');
+  }
+
+  // Searches every deal by name: Steam directly, Epic and EA through CheapShark.
   async function searchDeals(q) {
-    const url = `https://www.cheapshark.com/api/1.0/deals?storeID=1,25,8&onSale=1&pageSize=60&title=${encodeURIComponent(q)}`;
-    const r = await fetch(url);
-    if (!r.ok) throw new Error('search ' + r.status);
-    const rows = (await r.json()).map(mapRow).filter(d => d && d.pct >= 10 && d.sale > 0);
-    return localSteamPrices(dedupe(rows));
+    const [steam, other] = await Promise.allSettled([
+      steamPage(0, q),
+      fetch(`https://www.cheapshark.com/api/1.0/deals?storeID=${steamDirect ? '25,8' : '1,25,8'}&onSale=1&pageSize=60&title=${encodeURIComponent(q)}`)
+        .then(r => r.ok ? r.json() : [])
+    ]);
+    const steamList = steam.status === 'fulfilled' ? steam.value.items.map(steamItem) : [];
+    let otherList = other.status === 'fulfilled' ? other.value.map(mapRow).filter(d => d && d.pct >= 10 && d.sale > 0) : [];
+    otherList = await localSteamPrices(otherList);
+    return dedupe([...steamList, ...otherList]);
   }
 
   // Swaps CheapShark's US prices for Steam's own prices in the visitor's country.
@@ -127,17 +189,20 @@
 
   // ---------- render ----------
   function render() {
-    const counts = { all: deals.length };
+    const counts = {};
     for (const s of Object.values(STORES)) counts[s.key] = deals.filter(d => d.store === s.key).length;
+    if (steamDirect) counts.steam = Math.max(counts.steam, steamTotal);
+    counts.all = counts.steam + counts.epic + counts.ea;
+    const fmtN = n => n.toLocaleString('en-US');
     const best = deals.reduce((a, d) => Math.max(a, d.pct), 0);
     const under5 = deals.filter(d => d.sale <= 5).length;
     const nowFree = freeGames.filter(g => g.status === 'now').length;
-    $('upd').textContent = `Live · ${deals.length} deals · updated ${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
-    $('stats').innerHTML = [[deals.length, 'deals'], [best + '%', 'best cut'], [under5, 'under $5'], [nowFree, 'free on Epic']]
+    $('upd').textContent = `Live · ${fmtN(counts.all)} deals · updated ${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
+    $('stats').innerHTML = [[fmtN(counts.all), 'deals'], [best + '%', 'best cut'], [under5, 'under $5'], [nowFree, 'free on Epic']]
       .map(([n, l]) => `<div class="stat"><strong>${esc(n)}</strong><span>${esc(l)}</span></div>`).join('');
 
-    $('seg').innerHTML = ['all', 'steam', 'epic', 'ea'].map(k =>
-      `<button type="button" data-s="${k}" aria-pressed="${store === k}">${k === 'all' ? 'All stores' : Object.values(STORES).find(s => s.key === k).name} (${counts[k]})</button>`).join('');
+    $('seg').innerHTML = ['all', 'steam', 'epic', 'ea'].filter(k => k === 'all' || counts[k] > 0).map(k =>
+      `<button type="button" data-s="${k}" aria-pressed="${store === k}">${k === 'all' ? 'All stores' : Object.values(STORES).find(s => s.key === k).name} (${fmtN(counts[k])})</button>`).join('');
 
     const top = [...deals].sort((a, b) => b.pct - a.pct).slice(0, 6);
     $('bars').innerHTML = top.map(d => `<div class="bar"><div><div class="lab">${esc(d.title)}</div><div class="trk"><div class="fil" style="width:${d.pct}%"></div></div></div><div class="pct">-${d.pct}%</div></div>`).join('');
@@ -171,10 +236,19 @@
     }
     $('grid').innerHTML = list.slice(0, shown).map(card).join('');
     $('more')?.remove();
-    if (list.length > shown) {
+    // More from Steam is available when browsing Steam (or all stores) without a search.
+    const steamLeft = steamDirect && steamNext < steamTotal && !query && (store === 'all' || store === 'steam');
+    if (list.length > shown || steamLeft) {
       const b = document.createElement('button');
-      b.id = 'more'; b.className = 'more'; b.textContent = `Show more (${list.length - shown})`;
-      b.onclick = () => { shown += PAGE; renderGrid(); };
+      b.id = 'more'; b.className = 'more'; b.textContent = 'Show more';
+      b.onclick = async () => {
+        shown += PAGE;
+        if (steamLeft && shown > list.length - PAGE) {
+          b.disabled = true; b.textContent = 'Loading more deals…';
+          await moreSteam();
+          render();
+        } else renderGrid();
+      };
       $('grid').after(b);
     }
   }
