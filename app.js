@@ -405,6 +405,36 @@
   })();
 })();
 
+// ---------- Support (Ko-fi tips) ----------
+// A friendly "buy me a coffee" card above the footer, and a button in the footer.
+// Both open the Ko-fi page in a new tab; nothing from Ko-fi loads on this site.
+(() => {
+  const KOFI_URL = 'https://ko-fi.com/dealradarjo';
+  const CUP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13v5a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6zm13 1h1.5a2.5 2.5 0 0 1 0 5H17" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M11.5 10.6c-.9-1-2.6-.4-2.6 1 0 1.3 1.7 2.3 2.6 3 .9-.7 2.6-1.7 2.6-3 0-1.4-1.7-2-2.6-1z" fill="currentColor"/><path d="M8 3.5c0 1 1 1.2 1 2.2M12 3.5c0 1 1 1.2 1 2.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+  const footer = document.querySelector('footer');
+  if (!footer) return;
+
+  const band = document.createElement('section');
+  band.className = 'band support-band';
+  band.innerHTML = `<div class="wrap"><div class="support">
+      <div class="support-cup">${CUP}</div>
+      <div class="support-text">
+        <h2>Saved some money today?</h2>
+        <p>Deal Radar is free for everyone and made by one person. If it helped you find a good deal, you can buy me a coffee to keep it running.</p>
+      </div>
+      <a class="support-btn" href="${KOFI_URL}" target="_blank" rel="noopener">${CUP}<span>Buy me a coffee</span></a>
+    </div></div>`;
+  footer.before(band);
+
+  const actions = document.createElement('div');
+  actions.className = 'foot-actions';
+  const link = document.createElement('a');
+  link.className = 'foot-support'; link.href = KOFI_URL; link.target = '_blank'; link.rel = 'noopener';
+  link.innerHTML = CUP + '<span>Support Deal Radar</span>';
+  actions.append(link);
+  footer.querySelector('.wrap')?.prepend(actions);
+})();
+
 // ---------- Visitor star ratings ----------
 // A small popup asks for 1 to 5 stars (plus an optional note) 40 seconds into a visit,
 // at most once a month unless the visitor rates. A "Rate Deal Radar" button in the footer
@@ -471,7 +501,7 @@
   const openBtn = document.createElement('button');
   openBtn.type = 'button'; openBtn.className = 'rate-open'; openBtn.hidden = true;
   openBtn.innerHTML = STAR + '<span>Rate Deal Radar</span>';
-  document.querySelector('footer .wrap')?.prepend(openBtn);
+  (document.querySelector('footer .foot-actions') || document.querySelector('footer .wrap'))?.append(openBtn);
 
   const starsEl = $('stars'), labelEl = $('starLabel'), errEl = $('rateErr');
   let chosen = 0, enabled = false, sending = false;
