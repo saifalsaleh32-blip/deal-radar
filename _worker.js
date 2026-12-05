@@ -4,6 +4,7 @@
 //   /api/steam-prices    current Steam prices for a list of games, in the visitor's country
 //   /api/epic-free       Epic Games Store free games, now and coming up
 //   /api/ask             AI briefing and questions (needs ANTHROPIC_API_KEY; off without it)
+//   /api/rating          visitor star ratings (needs a D1 database connected as DB)
 
 const SECURITY_HEADERS = {
   // What the browser may load: our own files, Google Fonts, game pictures over https,
@@ -181,12 +182,76 @@ async function ask(request, env) {
   }
 }
 
+// ---------- /api/rating ----------
+// Visitor ratings, kept in a Cloudflare D1 database connected to this project as "DB".
+// GET returns the average; POST {stars: 1-5, comment} saves one rating per visitor
+// (a second rating from the same visitor replaces the first).
+// Only a scrambled fingerprint of the visitor's address is stored, never the address itself.
+let tableReady = false;
+
+async function ensureTable(db) {
+  if (tableReady) return;
+  await db.prepare(`CREATE TABLE IF NOT EXISTS ratings (
+    visitor TEXT PRIMARY KEY,
+    stars INTEGER NOT NULL CHECK (stars BETWEEN 1 AND 5),
+    comment TEXT NOT NULL DEFAULT '',
+    country TEXT NOT NULL DEFAULT '',
+    created TEXT NOT NULL,
+    updated TEXT NOT NULL
+  )`).run();
+  tableReady = true;
+}
+
+async function visitorId(request) {
+  const ip = request.headers.get('cf-connecting-ip') || '';
+  const ua = request.headers.get('user-agent') || '';
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('deal-radar|' + ip + '|' + ua));
+  return [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+}
+
+async function ratingSummary(db) {
+  const row = await db.prepare('SELECT COUNT(*) AS count, AVG(stars) AS avg FROM ratings').first();
+  const count = Number(row?.count) || 0;
+  return { count, avg: count ? Math.round(Number(row.avg) * 10) / 10 : 0 };
+}
+
+async function rating(request, url, env) {
+  const db = env.DB;
+  if (!db) return json({ error: 'ratings not set up' }, 503, 'no-store');
+  try {
+    await ensureTable(db);
+    if (request.method === 'GET') return json(await ratingSummary(db), 200, 'public, max-age=60');
+    if (request.method !== 'POST') return json({ error: 'GET or POST only' }, 405, 'no-store');
+
+    // Only accept ratings sent from this site's own page.
+    const origin = request.headers.get('origin');
+    if (origin && origin !== url.origin) return json({ error: 'forbidden' }, 403, 'no-store');
+
+    let body;
+    try { body = await request.json(); } catch { return json({ error: 'bad json' }, 400, 'no-store'); }
+    const stars = Number(body.stars);
+    if (!Number.isInteger(stars) || stars < 1 || stars > 5) return json({ error: 'stars must be 1 to 5' }, 400, 'no-store');
+    const comment = String(body.comment || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+    const now = new Date().toISOString();
+    const who = await visitorId(request);
+    await db.prepare(`INSERT INTO ratings (visitor, stars, comment, country, created, updated)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+      ON CONFLICT(visitor) DO UPDATE SET stars = excluded.stars, comment = excluded.comment,
+        country = excluded.country, updated = excluded.updated`)
+      .bind(who, stars, comment, String(request.cf?.country || ''), now).run();
+    return json(await ratingSummary(db), 200, 'no-store');
+  } catch {
+    return json({ error: 'failed' }, 500, 'no-store');
+  }
+}
+
 // ---------- router ----------
 const ROUTES = {
   '/api/steam-specials': (req, url) => steamSpecials(req, url),
   '/api/steam-prices': (req, url) => steamPrices(req, url),
   '/api/epic-free': () => epicFree(),
-  '/api/ask': (req, url, env) => ask(req, env)
+  '/api/ask': (req, url, env) => ask(req, env),
+  '/api/rating': (req, url, env) => rating(req, url, env)
 };
 
 function withSecurity(res) {

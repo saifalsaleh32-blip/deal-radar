@@ -404,3 +404,165 @@
     }
   })();
 })();
+
+// ---------- Visitor star ratings ----------
+// A small popup asks for 1 to 5 stars (plus an optional note) 40 seconds into a visit,
+// at most once a month unless the visitor rates. A "Rate Deal Radar" button in the footer
+// opens it any time. The average shows under the title once there are 3 or more ratings.
+// Everything stays hidden if the ratings database isn't connected yet.
+(() => {
+  const $ = id => document.getElementById(id);
+  const ASK_AFTER_MS = 40000;
+  const SNOOZE_DAYS = 30;
+  const LABELS = ['', 'Not good', 'Could be better', "It's okay", 'Good', 'Love it'];
+  const STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.5l-5.9 3.1 1.2-6.5-4.8-4.6 6.6-.9z"/></svg>';
+
+  const store = {
+    get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+  };
+
+  // Average under the title
+  const line = document.createElement('p');
+  line.className = 'rating-line'; line.id = 'ratingLine'; line.hidden = true;
+  $('upd').after(line);
+  function showSummary(s) {
+    if (!s || s.count < 3) { line.hidden = true; return; }
+    line.innerHTML = '';
+    const star = document.createElement('span'); star.className = 'rl-star'; star.innerHTML = STAR;
+    const t = document.createElement('span');
+    t.textContent = `${s.avg.toFixed(1)} · ${s.count.toLocaleString('en-US')} ratings`;
+    line.append(star, t);
+    line.hidden = false;
+  }
+
+  // The popup
+  const dlg = document.createElement('dialog');
+  dlg.className = 'rate'; dlg.setAttribute('aria-labelledby', 'rateTitle');
+  dlg.innerHTML = `
+    <form id="rateForm" novalidate>
+      <button type="button" class="rate-x" aria-label="Close">×</button>
+      <div class="rate-body">
+        <img class="rate-logo" src="favicon.svg" alt="" width="52" height="52">
+        <h2 id="rateTitle">How do you like Deal Radar?</h2>
+        <p class="rate-sub">Your rating helps make it better.</p>
+        <div class="stars" id="stars" role="radiogroup" aria-label="Your rating">
+          ${[1, 2, 3, 4, 5].map(n => `<button type="button" role="radio" aria-checked="false" aria-label="${n} star${n > 1 ? 's' : ''}, ${LABELS[n]}" data-n="${n}" tabindex="${n === 1 ? 0 : -1}">${STAR}</button>`).join('')}
+        </div>
+        <p class="star-label" id="starLabel" aria-live="polite">Tap a star</p>
+        <label class="rate-note-label" for="rateNote">Anything to add or fix? <span>(optional)</span></label>
+        <textarea id="rateNote" maxlength="500" rows="3" placeholder="e.g. add GOG deals, show prices in JOD…"></textarea>
+        <p class="rate-err" id="rateErr" role="alert"></p>
+        <div class="rate-actions">
+          <button type="button" class="rate-later">Maybe later</button>
+          <button type="submit" class="go rate-send">Send rating</button>
+        </div>
+      </div>
+      <div class="rate-thanks" hidden>
+        <div class="rate-thanks-stars" id="thanksStars"></div>
+        <h2>Thank you!</h2>
+        <p class="rate-sub">Your rating was saved. You can change it any time from the footer.</p>
+        <button type="button" class="go rate-done">Back to the deals</button>
+      </div>
+    </form>`;
+  document.body.append(dlg);
+
+  // Footer button
+  const openBtn = document.createElement('button');
+  openBtn.type = 'button'; openBtn.className = 'rate-open'; openBtn.hidden = true;
+  openBtn.innerHTML = STAR + '<span>Rate Deal Radar</span>';
+  document.querySelector('footer .wrap')?.prepend(openBtn);
+
+  const starsEl = $('stars'), labelEl = $('starLabel'), errEl = $('rateErr');
+  let chosen = 0, enabled = false, sending = false;
+
+  function paint(n, preview) {
+    [...starsEl.children].forEach((b, i) => {
+      b.classList.toggle('on', i < n);
+      if (!preview) { b.setAttribute('aria-checked', String(i + 1 === chosen)); b.tabIndex = (chosen ? i + 1 === chosen : i === 0) ? 0 : -1; }
+    });
+    labelEl.textContent = n ? LABELS[n] : 'Tap a star';
+  }
+  function choose(n) { chosen = n; errEl.textContent = ''; paint(n, false); }
+
+  starsEl.addEventListener('click', e => { const b = e.target.closest('button'); if (b) choose(+b.dataset.n); });
+  starsEl.addEventListener('mouseover', e => { const b = e.target.closest('button'); if (b) paint(+b.dataset.n, true); });
+  starsEl.addEventListener('mouseleave', () => paint(chosen, true));
+  starsEl.addEventListener('keydown', e => {
+    const step = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const n = Math.min(5, Math.max(1, (chosen || 0) + step));
+    choose(n); starsEl.children[n - 1].focus();
+  });
+
+  function open() {
+    const prev = store.get('dr_rated');
+    dlg.querySelector('.rate-body').hidden = false;
+    dlg.querySelector('.rate-thanks').hidden = true;
+    errEl.textContent = '';
+    choose(prev?.stars || 0);
+    $('rateNote').value = prev?.comment || '';
+    if (!dlg.open) dlg.showModal();
+    (chosen ? starsEl.children[chosen - 1] : starsEl.children[0]).focus();
+  }
+  function snoozeAndClose() {
+    if (!store.get('dr_rated')) store.set('dr_rate_snooze', Date.now());
+    if (dlg.open) dlg.close();
+  }
+  dlg.querySelector('.rate-x').addEventListener('click', snoozeAndClose);
+  dlg.querySelector('.rate-later').addEventListener('click', snoozeAndClose);
+  dlg.querySelector('.rate-done').addEventListener('click', () => dlg.close());
+  dlg.addEventListener('cancel', e => { e.preventDefault(); snoozeAndClose(); });
+  dlg.addEventListener('click', e => { if (e.target === dlg) snoozeAndClose(); }); // click outside the card
+  openBtn.addEventListener('click', open);
+
+  $('rateForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    if (sending) return;
+    if (!chosen) { errEl.textContent = 'Pick a star first.'; starsEl.children[0].focus(); return; }
+    const comment = $('rateNote').value.trim();
+    sending = true;
+    const send = dlg.querySelector('.rate-send');
+    send.disabled = true; send.textContent = 'Sending…';
+    try {
+      const r = await fetch('/api/rating', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ stars: chosen, comment }) });
+      if (!r.ok) throw new Error('rating ' + r.status);
+      showSummary(await r.json());
+      store.set('dr_rated', { stars: chosen, comment, at: Date.now() });
+      $('thanksStars').innerHTML = STAR.repeat(chosen);
+      dlg.querySelector('.rate-body').hidden = true;
+      dlg.querySelector('.rate-thanks').hidden = false;
+      dlg.querySelector('.rate-done').focus();
+    } catch {
+      errEl.textContent = "Couldn't save your rating. Please try again in a minute.";
+    } finally {
+      sending = false; send.disabled = false; send.textContent = 'Send rating';
+    }
+  });
+
+  function shouldAsk() {
+    if (!enabled || dlg.open || store.get('dr_rated')) return false;
+    const snoozed = store.get('dr_rate_snooze');
+    if (snoozed && Date.now() - snoozed < SNOOZE_DAYS * 864e5) return false;
+    if (document.visibilityState !== 'visible') return false;
+    const a = document.activeElement;
+    if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA')) return false; // don't interrupt typing
+    return true;
+  }
+
+  // Turn ratings on only if the server has its database.
+  fetch('/api/rating').then(r => r.ok ? r.json() : null).then(s => {
+    if (!s) return;
+    enabled = true;
+    openBtn.hidden = false;
+    showSummary(s);
+    const snoozed = () => { const t = store.get('dr_rate_snooze'); return t && Date.now() - t < SNOOZE_DAYS * 864e5; };
+    // If the visitor is typing or on another tab, try again a bit later; if they rated or said "later", stop.
+    const tryAsk = () => {
+      if (shouldAsk()) return open();
+      if (!store.get('dr_rated') && !snoozed() && !dlg.open) setTimeout(tryAsk, 15000);
+    };
+    setTimeout(tryAsk, ASK_AFTER_MS);
+  }).catch(() => {});
+})();
