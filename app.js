@@ -568,14 +568,14 @@
   async function ask(q) {
     q = q.trim(); if (!q) return;
     const out = $('ans'); out.hidden = false;
-    const OFF = 'The AI assistant is taking a break right now. The deals below are still up to date.';
+    const OFF = 'SAIF is taking a break right now. The deals below are still up to date.';
     if (!aiOn) { out.textContent = OFF; return; }
-    out.textContent = 'Thinking…';
+    out.textContent = 'SAIF is thinking…';
     try { out.textContent = await callAI({ mode: 'question', question: q, deals: dealText() }); }
     catch (e) {
       out.textContent = !aiOn ? OFF
-        : e.limit === 'visitor_limit' ? "You've reached today's question limit. Come back tomorrow for more answers."
-        : e.limit === 'site_limit' ? 'The assistant has answered a lot of questions today. It will be back tomorrow.'
+        : e.limit === 'visitor_limit' ? "You've asked SAIF a lot today. Come back tomorrow for more answers."
+        : e.limit === 'site_limit' ? 'SAIF has answered a lot of questions today. He will be back tomorrow.'
         : "Couldn't answer right now. Try again in a minute.";
     }
   }

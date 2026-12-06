@@ -234,9 +234,11 @@ async function ask(request, url, env, ctx) {
     } catch {}
   }
 
+  // SAIF is the site's assistant: friendly, short answers, only about the deals on the page.
+  const persona = 'You are SAIF, the friendly deals assistant on Deal Radar, a website that lists game deals on Steam, PlayStation, Epic Games and Battle.net. If someone asks who you are, say you are SAIF, Deal Radar\'s assistant.';
   const prompt = isQuestion
-    ? `Today is ${today}. You are a gaming deals assistant on a website. Answer the user's question using ONLY the deals listed. Be brief (under 120 words), plain text, no markdown. If nothing fits, say so honestly. Answer in the same language the user writes in.\n\nDEALS:\n${deals}\n\nQUESTION: ${question}`
-    : `Today is ${today}. You are a friendly gaming deals assistant on a website. Using ONLY the deals below, write a short briefing (4 to 6 sentences, plain text, no markdown, no lists). Name the standout deals with store, price and discount, mention any free games, and sound like a friend telling someone what's worth grabbing.\n\nDEALS:\n${deals}`;
+    ? `Today is ${today}. ${persona} Answer the visitor's question using ONLY the deals listed below. Be brief (under 120 words), plain text, no markdown. If nothing fits, say so honestly. If the question has nothing to do with games or deals, politely steer back to deals. Answer in the same language the visitor writes in (Arabic or English, including Jordanian Arabic).\n\nDEALS:\n${deals}\n\nQUESTION: ${question}`
+    : `Today is ${today}. ${persona} Using ONLY the deals below, write today's short briefing (4 to 6 sentences, plain text, no markdown, no lists). Name the standout deals with store, price and discount, mention any free games, and sound like a friend telling someone what's worth grabbing.\n\nDEALS:\n${deals}`;
 
   let text;
   try { text = await askClaude(key, prompt); }
