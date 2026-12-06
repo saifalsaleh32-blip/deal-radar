@@ -592,7 +592,9 @@ async function psSearch(request, url, ctx) {
       const root = data?.data?.universalSearch;
       const list = root?.results || root?.searchResults || root?.products || root?.concepts || [];
       if (!Array.isArray(list) || !root) { lastWhy = data?.errors?.[0]?.message || ('status ' + r.status); continue; }
-      const items = list.map(p => psProduct(p.product || p.defaultProduct || p, locale)).filter(x => x.title);
+      // Leave out things the store can't sell right now (no price, or "Unavailable").
+      const items = list.map(p => psProduct(p.product || p.defaultProduct || p, locale))
+        .filter(x => x.title && (x.isFree || (x.saleText && /\d/.test(x.saleText))));
       const res = json({ region, q, items }, 200, 'public, max-age=1800');
       ctx?.waitUntil?.(cache.put(key, res.clone()));
       return res;

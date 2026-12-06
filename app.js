@@ -257,15 +257,26 @@
     tlou: 'the last of us', gow: 'god of war', ac: "assassin's creed", nfs: 'need for speed', re: 'resident evil',
     mw: 'modern warfare', bo: 'black ops', botw: 'breath of the wild', mk: 'mortal kombat', sf: 'street fighter' };
   const ROMAN = { 1: 'i', 2: 'ii', 3: 'iii', 4: 'iv', 5: 'v', 6: 'vi', 7: 'vii', 8: 'viii', 9: 'ix', 10: 'x' };
-  const normKey = t => String(t).toLowerCase().replace(/[™®©]/g, '').replace(/[^a-z0-9]+/g, '');
+  // Titles and searches become plain words ("Grand Theft Auto VI" -> "grand theft auto vi").
+  const normKey = t => ' ' + String(t).toLowerCase().replace(/[™®©]/g, '').replace(/([a-z])(\d)/g, '$1 $2').replace(/(\d)([a-z])/g, '$1 $2')
+    .replace(/[^a-z0-9]+/g, ' ').trim() + ' ';
   function searchForms(q) {
     const words = q.toLowerCase().replace(/([a-z])(\d)/g, '$1 $2').replace(/(\d)([a-z])/g, '$1 $2').split(/[^a-z0-9']+/).filter(Boolean);
     const expanded = words.map(w => ALIASES[w] || w).join(' ');
     const roman = expanded.split(' ').map(w => ROMAN[w] || w).join(' ');
-    return { term: expanded || q, romanTerm: roman !== expanded ? roman : '', keys: [...new Set([q, words.join(' '), expanded, roman].map(normKey))].filter(k => k.length >= 2) };
+    return { term: expanded || q, romanTerm: roman !== expanded ? roman : '', keys: [...new Set([q, words.join(' '), expanded, roman].map(normKey))].filter(k => k.trim().length >= 2) };
   }
   let queryKeys = [];
-  const matchesQuery = d => { const t = normKey(d.title); return queryKeys.some(k => t.includes(k)); };
+  // Matches at the start of a word. A number at the end must be a whole word,
+  // so "gta 6" finds "Grand Theft Auto VI" but not "Vice City"; "cyberp" still finds "Cyberpunk".
+  const matchesQuery = d => {
+    const t = normKey(d.title);
+    return queryKeys.some(k => {
+      const last = k.trim().split(' ').pop();
+      const whole = /^\d+$/.test(last) || /^(i|ii|iii|iv|v|vi|vii|viii|ix|x)$/.test(last);
+      return t.includes(whole ? k : k.trimEnd());
+    });
+  };
 
   // Whole PlayStation Store search (sale or not), in the chosen PS region.
   async function psSearchItems(term) {

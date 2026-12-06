@@ -170,3 +170,20 @@ body{transition:background-color .2s,color .2s}
 .store{font-size:13px;padding:4px 11px 4px 9px;gap:6px}
 .store .plat-ico{width:17px;height:17px}
 .seg .plat-ico{width:18px;height:18px}
+.play-btn{display:inline-flex;align-items:center;gap:8px;height:48px;padding:0 16px;border-radius:14px;background:var(--red);color:#fff;font:700 16px Rubik,sans-serif;flex:none}
+.play-btn svg{width:24px;height:24px}
+.play-btn svg path:not(:first-child),.play-btn svg circle{stroke:var(--red);fill:var(--red)}
+.play-btn:hover{filter:brightness(1.08)}
+.play-btn:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+dialog.game-dlg{width:min(920px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:0;border:1px solid var(--line);border-radius:18px;background:var(--surf);color:var(--ink);overflow:hidden}
+dialog.game-dlg::backdrop{background:rgba(10,10,14,.6)}
+.game-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:18px 20px 10px}
+.game-top h2{font-size:26px;font-weight:900;letter-spacing:-.02em;margin:0}
+.game-sub{margin:2px 0 0;color:var(--mute);font-size:15px}
+.game-x{width:44px;height:44px;padding:0;background:none;color:var(--mute);font-size:28px;line-height:1;flex:none}
+.game-x:hover{color:var(--ink)}
+.game-stage{position:relative;width:100%;aspect-ratio:3/1;min-height:200px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);touch-action:manipulation;user-select:none;-webkit-user-select:none}
+.game-stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block;outline:none;cursor:pointer}
+.game-help{margin:0;padding:12px 20px 16px;color:var(--mute);font-size:14px}
+.game-help .key{display:inline-block;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;padding:0 6px;font-size:13px;color:var(--ink);background:var(--bg)}
+@media(max-width:600px){.game-stage{aspect-ratio:auto;height:240px}.play-btn span{display:none}.play-btn{width:48px;padding:0;justify-content:center}}
