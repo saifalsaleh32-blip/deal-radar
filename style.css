@@ -187,3 +187,25 @@ dialog.game-dlg::backdrop{background:rgba(10,10,14,.6)}
 .game-help{margin:0;padding:12px 20px 16px;color:var(--mute);font-size:14px}
 .game-help .key{display:inline-block;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;padding:0 6px;font-size:13px;color:var(--ink);background:var(--bg)}
 @media(max-width:600px){.game-stage{aspect-ratio:auto;height:240px}.play-btn span{display:none}.play-btn{width:48px;padding:0;justify-content:center}}
+dialog.game-dlg{overflow-y:auto}
+.lb-form{margin:0;padding:14px 20px 4px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--yel) 14%,var(--surf))}
+.lb-form label{display:block;font-weight:700;margin-bottom:8px}
+.lb-row{display:flex;gap:8px;flex-wrap:wrap}
+.lb-row input{flex:1 1 200px;font:16px Rubik,sans-serif;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--surf);color:var(--ink);min-height:44px}
+.lb-err{min-height:1.3em;margin:6px 0 8px;color:var(--red);font-size:14px}
+.podium-wrap{padding:14px 20px 4px}
+.podium-wrap h3{margin:0 0 10px;font-size:17px;font-weight:800}
+.podium{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:end;max-width:560px;margin:0 auto}
+.pod{display:flex;flex-direction:column;align-items:stretch;gap:8px;min-width:0}
+.pod-who{display:flex;flex-direction:column;align-items:center;text-align:center;min-width:0}
+.pod-name{font-weight:800;font-size:15px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pod-score{font-size:13px;color:var(--mute);white-space:nowrap}
+.pod-block{display:grid;place-items:center;border-radius:12px 12px 4px 4px;color:#15161c;font-weight:900;font-size:30px;box-shadow:inset 0 -6px 0 rgba(0,0,0,.12)}
+.pod-1 .pod-block{height:112px;background:#ffcf2e;font-size:40px}
+.pod-2 .pod-block{height:82px;background:#c9ced6}
+.pod-3 .pod-block{height:58px;background:#d9925a}
+.pod-1 .pod-name{font-size:17px}
+.pod-me .pod-name{color:var(--red)}
+.pod-me .pod-block{outline:3px solid var(--red);outline-offset:-3px}
+@media(max-width:600px){.pod-1 .pod-block{height:84px;font-size:32px}.pod-2 .pod-block{height:62px}.pod-3 .pod-block{height:44px;font-size:24px}.pod-name{font-size:14px}.pod-score{font-size:12px}}
+@media(max-width:600px){.game-stage{height:205px}.game-top{padding:14px 16px 8px}.game-top h2{font-size:22px}.lb-form{padding:10px 16px 2px}.lb-form label{font-size:15px}.podium-wrap{padding:10px 16px 2px}.game-help{padding:8px 16px 12px}}

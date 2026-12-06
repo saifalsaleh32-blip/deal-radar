@@ -32,6 +32,18 @@
       <button type="button" class="game-x" aria-label="Close game">×</button>
     </div>
     <div class="game-stage"><canvas id="gameCanvas" aria-label="Deal Dash game. Press space or tap to jump."></canvas></div>
+    <form class="lb-form" id="lbForm" hidden novalidate>
+      <label for="lbName">You made the top 3! Your name for the podium:</label>
+      <div class="lb-row">
+        <input id="lbName" maxlength="16" autocomplete="nickname" placeholder="Your name">
+        <button type="submit" class="go">Save</button>
+      </div>
+      <p class="lb-err" id="lbErr" role="alert"></p>
+    </form>
+    <section class="podium-wrap" id="podiumWrap" hidden aria-labelledby="podiumTitle">
+      <h3 id="podiumTitle">Top players</h3>
+      <div class="podium" id="podium"></div>
+    </section>
     <p class="game-help"><span class="key">Space</span> or <span class="key">↑</span> to jump · hold for a higher jump · on a phone, tap the game</p>`;
   document.body.append(dlg);
   const touch = matchMedia('(pointer: coarse)').matches;
@@ -44,6 +56,7 @@
   let W = 720, scale = 1, dpr = 1;
   let state = 'ready';           // ready | running | over
   let player, obstacles, coins, bits, speed, dist, coinCount, nextSpawn, holdJump, t, flash, lastTime, raf;
+  let runStart = 0;
   let best = Number(store.get('dr_game_best')) || 0;
   let bestCoins = Number(store.get('dr_game_coins')) || 0;
   let colors = {};
@@ -125,6 +138,8 @@
   function start() {
     reset();
     state = 'running';
+    runStart = performance.now();
+    lbForm.hidden = true;
     sub.textContent = 'Jump over the obstacles and grab the coins.';
     lastTime = performance.now();
   }
@@ -137,6 +152,7 @@
     if (newBest) { best = s; store.set('dr_game_best', best); }
     if (coinCount > bestCoins) { bestCoins = coinCount; store.set('dr_game_coins', bestCoins); }
     sub.textContent = newBest ? `New best score: ${s}!` : `Score ${s} · ${plural(coinCount, 'coin')}`;
+    offerPodium(s, coinCount, performance.now() - runStart);
     for (let i = 0; i < 14; i++) bits.push({ x: PLAYER.x + PLAYER.w / 2, y: player.y + PLAYER.h / 2, vx: rand(-260, 260), vy: rand(-520, -120), life: 1, c: i % 2 ? colors.red : colors.yel });
   }
 
@@ -347,7 +363,7 @@
   const JUMP_KEYS = [' ', 'Spacebar', 'ArrowUp', 'w', 'W'];
   dlg.addEventListener('keydown', e => {
     if (!JUMP_KEYS.includes(e.key) || e.repeat) return;
-    if (e.target.closest('button')) return; // let the close button work with the keyboard
+    if (e.target.closest('button, input, textarea, form')) return; // let buttons and the name box work normally
     e.preventDefault(); jump();
   });
   dlg.addEventListener('keyup', e => { if (JUMP_KEYS.includes(e.key)) release(); });
@@ -366,6 +382,8 @@
     sub.textContent = reason === 'offline'
       ? "You're offline. Play Deal Dash until the internet is back."
       : 'Jump over the obstacles and grab the coins.';
+    lbForm.hidden = true; pending = null;
+    loadTop();
     canvas.tabIndex = 0; canvas.focus();
     lastTime = performance.now();
     if (!raf) raf = requestAnimationFrame(frame);
@@ -377,6 +395,85 @@
   window.addEventListener('resize', () => { if (dlg.open) resize(); });
   new MutationObserver(readColors).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   document.addEventListener('visibilitychange', () => { if (document.hidden && state === 'running') { state = 'ready'; sub.textContent = `Paused. ${touch ? 'Tap' : 'Press Space'} to start a new run.`; } });
+
+  // ---------- leaderboard (top 3 podium, shared by every visitor) ----------
+  const lbForm = dlg.querySelector('#lbForm'), lbName = dlg.querySelector('#lbName'), lbErr = dlg.querySelector('#lbErr');
+  const podiumWrap = dlg.querySelector('#podiumWrap'), podiumEl = dlg.querySelector('#podium');
+  let top = [], lbOn = false, pending = null;
+
+  function renderPodium() {
+    const myName = store.get('dr_game_name') || '';
+    podiumEl.innerHTML = '';
+    // left to right: 2nd, 1st, 3rd
+    for (const place of [2, 1, 3]) {
+      const e = top[place - 1];
+      const col = document.createElement('div');
+      col.className = `pod pod-${place}` + (e && myName && e.name === myName ? ' pod-me' : '');
+      const who = document.createElement('div'); who.className = 'pod-who';
+      const name = document.createElement('span'); name.className = 'pod-name';
+      name.textContent = e ? e.name : 'Free spot';
+      const sc = document.createElement('span'); sc.className = 'pod-score';
+      sc.textContent = e ? `${e.score.toLocaleString("en-US")} pts · ${plural(e.coins, "coin")}` : "Be the one";
+      who.append(name, sc);
+      const block = document.createElement('div'); block.className = 'pod-block';
+      block.innerHTML = `<span>${place}</span>`;
+      col.append(who, block);
+      podiumEl.append(col);
+    }
+    podiumWrap.hidden = !lbOn;
+  }
+
+  async function loadTop() {
+    try {
+      const r = await fetch('/api/scores');
+      if (!r.ok) throw 0;
+      top = (await r.json()).top || [];
+      lbOn = true;
+    } catch { lbOn = false; }
+    renderPodium();
+  }
+
+  // After a run: if the score makes the top 3, ask for a name.
+  function offerPodium(score, coins, ms) {
+    if (!lbOn || score < 1) return;
+    const makesIt = top.length < 3 || score > top[top.length - 1].score;
+    if (!makesIt) return;
+    pending = { score, coins, ms: Math.round(ms) };
+    lbErr.textContent = '';
+    lbName.value = store.get('dr_game_name') || '';
+    lbForm.hidden = false;
+  }
+
+  lbForm.addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!pending) return;
+    const name = lbName.value.replace(/\s+/g, ' ').trim();
+    if (name.length < 2) { lbErr.textContent = 'Type a name with at least 2 letters.'; lbName.focus(); return; }
+    const btn = lbForm.querySelector('button');
+    btn.disabled = true; btn.textContent = 'Saving…';
+    try {
+      const r = await fetch('/api/scores', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, ...pending }) });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        lbErr.textContent = data.error === 'bad_name' ? 'Use 2 to 16 letters or numbers, no links.'
+          : data.error === 'too_fast' ? 'Wait a few seconds and try again.'
+          : "Couldn't save your score. Try again in a minute.";
+        return;
+      }
+      store.set('dr_game_name', name);
+      top = data.top || top;
+      pending = null;
+      lbForm.hidden = true;
+      sub.textContent = `Saved! You're on the podium, ${name}.`;
+      renderPodium();
+      canvas.focus();
+    } catch {
+      lbErr.textContent = "Couldn't save your score. Try again in a minute.";
+    } finally {
+      btn.disabled = false; btn.textContent = 'Save';
+    }
+  });
+  lbName.addEventListener('input', () => { lbErr.textContent = ''; });
 
   // ---------- ways in ----------
   const hookButton = () => document.getElementById('playBtn')?.addEventListener('click', () => open('button'));

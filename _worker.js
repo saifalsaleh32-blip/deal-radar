@@ -8,6 +8,7 @@
 //   /api/news            gaming news with pictures: news sites plus official Steam game update posts
 //   /api/ps-deals        PlayStation Store deals for the UAE, Saudi Arabia or the US
 //   /api/ps-search       search the whole PlayStation Store by name (sale or not)
+//   /api/scores          Deal Dash top 3 leaderboard (same D1 database as ratings)
 
 const SECURITY_HEADERS = {
   // What the browser may load: our own files, Google Fonts, game pictures over https,
@@ -603,8 +604,83 @@ async function psSearch(request, url, ctx) {
   return json({ region, q, error: 'PlayStation search did not answer: ' + lastWhy, items: [] }, 502, 'no-store');
 }
 
+// ---------- /api/scores ----------
+// Deal Dash leaderboard, kept in the same D1 database as the ratings.
+// GET returns the top 3; POST {name, score, coins, ms} saves a visitor's best run.
+// One row per visitor; a lower score only updates the name. Simple checks stop obvious cheating:
+// the score must be possible for how long the run lasted, and saves are spaced out.
+const SCORE_MAX_PER_SECOND = 80;   // the game's top speed gives about 78 points a second
+const SCORE_SAVE_GAP_SECONDS = 8;
+let scoresReady = false;
+
+async function ensureScores(db) {
+  if (scoresReady) return;
+  await db.prepare(`CREATE TABLE IF NOT EXISTS game_scores (
+    visitor TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    score INTEGER NOT NULL,
+    coins INTEGER NOT NULL DEFAULT 0,
+    country TEXT NOT NULL DEFAULT '',
+    updated TEXT NOT NULL
+  )`).run();
+  scoresReady = true;
+}
+
+async function topScores(db) {
+  const r = await db.prepare('SELECT name, score, coins FROM game_scores ORDER BY score DESC, updated ASC LIMIT 3').all();
+  return (r?.results || []).map(x => ({ name: x.name, score: Number(x.score), coins: Number(x.coins) }));
+}
+
+function cleanName(raw) {
+  const name = String(raw || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+  // letters (any language), numbers, spaces and a few marks; no links
+  if (name.length < 2 || name.length > 16) return '';
+  if (!/^[\p{L}\p{N} ._\-']+$/u.test(name)) return '';
+  if (/https?|www\.|\.com|\.net/i.test(name)) return '';
+  return name;
+}
+
+async function scores(request, url, env) {
+  const db = env.DB;
+  if (!db) return json({ error: 'scores not set up' }, 503, 'no-store');
+  try {
+    await ensureScores(db);
+    if (request.method === 'GET') return json({ top: await topScores(db) }, 200, 'public, max-age=15');
+    if (request.method !== 'POST') return json({ error: 'GET or POST only' }, 405, 'no-store');
+    const origin = request.headers.get('origin');
+    if (origin && origin !== url.origin) return json({ error: 'forbidden' }, 403, 'no-store');
+
+    let body;
+    try { body = await request.json(); } catch { return json({ error: 'bad json' }, 400, 'no-store'); }
+    const name = cleanName(body.name);
+    if (!name) return json({ error: 'bad_name' }, 400, 'no-store');
+    const score = Number(body.score), coins = Number(body.coins), ms = Number(body.ms);
+    if (!Number.isInteger(score) || score < 1 || score > 1000000) return json({ error: 'bad_score' }, 400, 'no-store');
+    if (!Number.isInteger(coins) || coins < 0 || coins > 100000) return json({ error: 'bad_score' }, 400, 'no-store');
+    if (!Number.isFinite(ms) || ms < 1000 || score > (ms / 1000) * SCORE_MAX_PER_SECOND + 30) return json({ error: 'bad_score' }, 400, 'no-store');
+
+    const who = await visitorId(request);
+    const now = new Date();
+    const mine = await db.prepare('SELECT score, updated FROM game_scores WHERE visitor = ?1').bind(who).first();
+    if (mine && now - new Date(mine.updated) < SCORE_SAVE_GAP_SECONDS * 1000) return json({ error: 'too_fast' }, 429, 'no-store');
+    if (!mine) {
+      await db.prepare('INSERT INTO game_scores (visitor, name, score, coins, country, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6)')
+        .bind(who, name, score, coins, String(request.cf?.country || ''), now.toISOString()).run();
+    } else if (score > Number(mine.score)) {
+      await db.prepare('UPDATE game_scores SET name = ?2, score = ?3, coins = ?4, country = ?5, updated = ?6 WHERE visitor = ?1')
+        .bind(who, name, score, coins, String(request.cf?.country || ''), now.toISOString()).run();
+    } else {
+      await db.prepare('UPDATE game_scores SET name = ?2, updated = ?3 WHERE visitor = ?1').bind(who, name, now.toISOString()).run();
+    }
+    return json({ top: await topScores(db) }, 200, 'no-store');
+  } catch {
+    return json({ error: 'failed' }, 500, 'no-store');
+  }
+}
+
 // ---------- router ----------
 const ROUTES = {
+  '/api/scores': (req, url, env) => scores(req, url, env),
   '/api/ps-search': (req, url, env, ctx) => psSearch(req, url, ctx),
   '/api/news': (req, url, env, ctx) => news(req, ctx),
   '/api/ps-deals': (req, url, env, ctx) => psDeals(req, url, ctx),
