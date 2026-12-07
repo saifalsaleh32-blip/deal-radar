@@ -189,7 +189,7 @@
       rating: x.pct,
       score: 0, steamPct: 0, steamText: '', count: 0, platforms: x.platforms || '',
       // PlayStation's pictures load through our site (small and cached); the original is the backup.
-      img: x.img ? '/api/ps-img?u=' + encodeURIComponent(x.img) : '', thumb: x.img || '',
+      img: x.img ? '/api/img?u=' + encodeURIComponent(x.img) : '', thumb: x.img || '',
       local: true,
       where: x.pct ? (x.plusOnly ? 'PS Plus price · ' : '') + PS_REGIONS[psRegion] + ' store price'
         : (x.isFree ? 'Free to play' : 'Not on sale right now') + ' · ' + PS_REGIONS[psRegion] + ' store',
@@ -471,7 +471,7 @@
     const s = Object.values(STORES).find(x => x.key === d.store);
     const review = d.score ? `Metacritic ${d.score}` : d.steamText ? (d.steamPct ? `${d.steamText} (${d.steamPct}%)` : d.steamText) : '';
     return `<a class="card" href="${esc(d.url)}" target="_blank" rel="noopener">
-      <div class="img"><img src="${esc(safe(d.img))}" alt="" loading="lazy" data-fallback="${esc(safe(d.thumb))}"></div>
+      <div class="img"><img src="${esc(safe(d.img))}" alt="" loading="lazy" referrerpolicy="no-referrer" data-fallback="${esc(safe(d.thumb))}"></div>
       ${d.pct ? `<div class="tag">-${d.pct}%</div>` : ''}
       <div class="body">
         <span class="store s-${d.store}">${PLATFORM_ICONS[platformOf(d.store)]}<span>${esc(s.name)} · ${esc(d.store === 'playstation' ? (d.platforms || 'PS4 / PS5') : 'PC')}</span></span>
@@ -483,7 +483,7 @@
     </a>`;
   }
 
-  const safe = u => /^https:\/\//.test(u || '') || /^\/api\/ps-img\?u=/.test(u || '') ? u : '';
+  const safe = u => /^https:\/\//.test(u || '') || /^\/api\/img\?u=/.test(u || '') ? u : '';
 
   // If a Steam header image is missing, fall back to CheapShark's thumbnail.
   // If the big picture fails, try the small one; if that fails too, show a tidy placeholder.
@@ -634,7 +634,7 @@
   function render() {
     grid.innerHTML = items.slice(0, shown).map(n => `
       <a class="news-card" href="${esc(safe(n.link))}" target="_blank" rel="noopener">
-        <div class="img${safe(n.img) ? '' : ' noimg'}">${safe(n.img) ? `<img src="${esc(n.img)}" alt="" loading="lazy">` : ''}${n.kind === 'update' ? '<span class="news-badge">Game update</span>' : ''}</div>
+        <div class="img${safe(n.img) ? '' : ' noimg'}">${safe(n.img) ? `<img src="${esc(n.img)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-fallback="${esc('/api/img?u=' + encodeURIComponent(n.img))}">` : ''}${n.kind === 'update' ? '<span class="news-badge">Game update</span>' : ''}</div>
         <div class="news-body">
           <div class="news-meta"><span class="news-src">${esc(n.source)}</span><span>${esc(ago(n.date))}</span></div>
           <h3>${esc(n.title)}</h3>

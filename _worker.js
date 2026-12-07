@@ -551,23 +551,30 @@ async function psDeals(request, url, ctx) {
   }
 }
 
-// ---------- /api/ps-img ----------
-// PlayStation's image server refuses pictures shown on other websites, so the
-// site fetches them itself (smaller, 480px wide) and keeps them cached for a week.
-async function psImage(url, ctx) {
+// ---------- /api/img ----------
+// Some image servers (PlayStation, IGN, VGC…) refuse pictures shown on other websites,
+// so the site fetches them itself and keeps them cached for a week.
+// Only pictures from the hosts below are allowed, so this can't be used to fetch anything else.
+const IMG_HOSTS = /^(image\.api\.playstation\.com|([\w-]+\.)*ignimgs\.com|www\.videogameschronicle\.com|([\w-]+\.)*gamespot\.com|([\w-]+\.)*gnwcdn\.com|cdn\.mos\.cms\.futurecdn\.net|([\w-]+\.)*kotaku\.com|([\w-]+\.)*kinja-img\.com|([\w-]+\.)*steamstatic\.com)$/i;
+
+async function relayImage(url, ctx) {
   const src = url.searchParams.get('u') || '';
-  if (!/^https:\/\/image\.api\.playstation\.com\/[\w\/.-]+\.(png|jpe?g|webp)$/i.test(src)) return new Response('bad image', { status: 400 });
+  let u;
+  try { u = new URL(src); } catch { return new Response('bad image', { status: 400 }); }
+  if (u.protocol !== 'https:' || !IMG_HOSTS.test(u.hostname) || u.username || u.port) return new Response('bad image', { status: 400 });
+  // PlayStation's originals are huge; ask for a 480px-wide copy.
+  if (u.hostname === 'image.api.playstation.com' && !u.searchParams.has('w')) u.searchParams.set('w', '480');
   const cache = caches.default;
-  const key = new Request('https://deal-radar.internal/ps-img/' + encodeURIComponent(src));
+  const key = new Request('https://deal-radar.internal/img/' + encodeURIComponent(u.href));
   const hit = await cache.match(key);
   if (hit) return hit;
   try {
-    const r = await fetch(src + '?w=480', { headers: {
-      'accept': 'image/avif,image/webp,image/png,image/*',
+    const r = await fetch(u.href, { headers: {
+      'accept': 'image/avif,image/webp,image/png,image/jpeg,image/*',
       'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
     }, cf: { cacheTtl: 604800, cacheEverything: true } });
     const type = r.headers.get('content-type') || '';
-    if (!r.ok || !type.startsWith('image/')) return new Response('no image', { status: 404, headers: { 'cache-control': 'no-store' } });
+    if (!r.ok || !type.startsWith('image/') || type.includes('svg')) return new Response('no image', { status: 404, headers: { 'cache-control': 'no-store' } });
     const res = new Response(r.body, { headers: { 'content-type': type, 'cache-control': 'public, max-age=604800', 'x-content-type-options': 'nosniff' } });
     ctx?.waitUntil?.(cache.put(key, res.clone()));
     return res;
@@ -728,7 +735,8 @@ const ROUTES = {
   '/api/ps-search': (req, url, env, ctx) => psSearch(req, url, ctx),
   '/api/news': (req, url, env, ctx) => news(req, ctx),
   '/api/ps-deals': (req, url, env, ctx) => psDeals(req, url, ctx),
-  '/api/ps-img': (req, url, env, ctx) => psImage(url, ctx),
+  '/api/img': (req, url, env, ctx) => relayImage(url, ctx),
+  '/api/ps-img': (req, url, env, ctx) => relayImage(url, ctx),
   '/api/steam-specials': (req, url, env, ctx) => steamSpecials(req, url, ctx),
   '/api/steam-prices': (req, url) => steamPrices(req, url),
   '/api/epic-free': () => epicFree(),
