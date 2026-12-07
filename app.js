@@ -545,27 +545,56 @@
     return text;
   }
 
-  // Summary written in the browser, used when no AI key is set.
+  // Summary written in the browser, used when no AI key is set. Same layout SAIF uses.
   function localBrief() {
-    const byPct = [...deals].sort((a, b) => b.pct - a.pct);
-    const byRating = [...deals].sort((a, b) => b.rating - a.rating);
-    const pick = [...deals].sort((a, b) => (b.score || b.steamPct) * b.pct - (a.score || a.steamPct) * a.pct)[0], deep = byPct[0];
     const now = freeGames.filter(g => g.status === 'now');
-    const parts = [];
-    if (pick) parts.push(`Best value right now: ${pick.title} on ${storeName(pick)} for ${saleTxt(pick)} (${pick.pct}% off).`);
-    if (deep && deep !== pick) parts.push(`Deepest cut: ${deep.title}, down ${deep.pct}% to ${saleTxt(deep)}.`);
-    const cheap = byRating.filter(d => d.sale <= 10 && d !== pick).slice(0, 3).map(d => `${d.title} (${saleTxt(d)})`);
-    if (cheap.length) parts.push(`Under $10 worth a look: ${cheap.join(', ')}.`);
-    if (now.length) parts.push(`Free on Epic: ${now.map(g => g.title).join(' and ')}, claim before ${fmtDate(now[0].end)}.`);
-    return parts.join(' ');
+    const picks = [];
+    for (const g of now.slice(0, 2)) picks.push(`- ${g.title} | Epic Games | Free | Free | Claim before ${fmtDate(g.end)}`);
+    const best = [...deals].filter(d => d.pct >= 50).sort((a, b) => (b.score || b.steamPct) * b.pct - (a.score || a.steamPct) * a.pct);
+    const deep = [...deals].sort((a, b) => b.pct - a.pct || b.rating - a.rating);
+    for (const d of [...best.slice(0, 3), ...deep.slice(0, 2)]) {
+      if (picks.length >= 6 || picks.some(p => p.includes('- ' + d.title + ' |'))) continue;
+      picks.push(`- ${d.title} | ${storeName(d)} | ${saleTxt(d)} | ${d.pct}% off | ${d.steamText || (d.score ? 'Metacritic ' + d.score : 'Big discount')}`);
+    }
+    return "Here are today's standout deals:\n" + picks.join('\n');
   }
   const storeName = d => Object.values(STORES).find(s => s.key === d.store).name;
+  const STORE_KEYS = { steam: 'steam', 'epic games': 'epic', epic: 'epic', 'battle.net': 'battlenet', ea: 'ea', 'ea app': 'ea', playstation: 'playstation' };
+  const simpleName = t => String(t || '').toLowerCase().replace(/[™®©]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+  // Turns SAIF's "- Game | Store | Price | Discount | Why" lines into tidy rows.
+  // Falls back to plain text when the answer doesn't follow that layout.
+  function showBrief(box, text) {
+    const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+    const rows = lines.filter(l => /^[-•*]\s/.test(l)).map(l => l.replace(/^[-•*]\s+/, '').split('|').map(p => p.trim()));
+    const good = rows.filter(r => r.length >= 4 && r[0]);
+    if (good.length < 2) { box.classList.remove('has-list'); box.textContent = text; return; }
+    const intro = lines.filter(l => !/^[-•*]\s/.test(l)).join(' ');
+    const html = good.slice(0, 7).map(([title, storeTxt, price, off, why = '']) => {
+      const key = STORE_KEYS[(storeTxt || '').toLowerCase()] || '';
+      const want = simpleName(title);
+      const free = /free/i.test(off) || /free/i.test(price);
+      const match = free ? freeGames.find(g => simpleName(g.title) === want)
+        : deals.find(d => simpleName(d.title) === want && (!key || d.store === key)) || deals.find(d => simpleName(d.title) === want);
+      const link = match && /^https:\/\//.test(match.url || '') ? match.url : '';
+      const tag = link ? 'a' : 'div';
+      return `<li><${tag} class="pick${free ? ' is-free' : ''}"${link ? ` href="${esc(link)}" target="_blank" rel="noopener"` : ''}>
+        <span class="pick-main"><strong dir="auto">${esc(title)}</strong><span class="pick-why" dir="auto">${esc(why)}</span></span>
+        <span class="pick-store ${esc(key)}">${esc(storeTxt)}</span>
+        <span class="pick-price"><b>${esc(free ? 'Free' : price)}</b>${free ? '' : `<em>${esc(off.replace(/\s*off$/i, '').replace(/^(\d+)%?$/, '-$1%'))}</em>`}</span>
+      </${tag}></li>`;
+    }).join('');
+    box.classList.add('has-list');
+    box.innerHTML = (intro ? `<p class="pick-intro" dir="auto">${esc(intro)}</p>` : '') + `<ul class="picks">${html}</ul>`;
+  }
 
   async function brief() {
     const box = $('briefText');
-    try { box.textContent = await callAI({ mode: 'brief', deals: dealText() }); }
-    catch { box.textContent = localBrief(); }
+    let text;
+    try { text = await callAI({ mode: 'brief', deals: dealText() }); }
+    catch { text = localBrief(); }
     box.classList.remove('wait');
+    showBrief(box, text);
   }
 
   async function ask(q) {
@@ -583,7 +612,28 @@
     }
   }
   $('askForm').addEventListener('submit', e => { e.preventDefault(); ask($('q').value); });
-  $('chips').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; $('q').value = b.textContent; ask(b.textContent); });
+  // Question ideas: six at a time from a bigger list, with a button that swaps in new ones.
+  const QUESTION_IDEAS = [
+    'Best deal right now?', 'Anything free?', 'Good games under $10', 'Highest rated deals',
+    'Best PlayStation deal?', 'Co-op games on sale', 'Best open-world deal?', 'Hidden gems under $5',
+    'Best horror game on sale?', 'Something short for this weekend', 'Best racing or sports deal?',
+    'Best RPG on sale?', 'Games to play with friends online', 'Best deal on a new release?',
+    'Biggest discount today?', 'Good story games on sale', 'Best shooter deal?', 'Relaxing games on sale'
+  ];
+  let ideaStart = 0;
+  function showIdeas() {
+    const pick = [];
+    for (let i = 0; i < 6; i++) pick.push(QUESTION_IDEAS[(ideaStart + i) % QUESTION_IDEAS.length]);
+    $('chips').innerHTML = pick.map(q => `<button type="button">${esc(q)}</button>`).join('')
+      + '<button type="button" class="more-ideas" aria-label="Show other questions">More ideas ↻</button>';
+  }
+  ideaStart = Math.floor(Math.random() * QUESTION_IDEAS.length);
+  showIdeas();
+  $('chips').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.classList.contains('more-ideas')) { ideaStart = (ideaStart + 6) % QUESTION_IDEAS.length; showIdeas(); return; }
+    $('q').value = b.textContent; ask(b.textContent);
+  });
 
   // ---------- start ----------
   (async () => {
