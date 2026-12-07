@@ -188,7 +188,8 @@
       normalText: x.normalText,
       rating: x.pct,
       score: 0, steamPct: 0, steamText: '', count: 0, platforms: x.platforms || '',
-      img: x.img, thumb: '',
+      // PlayStation's pictures load through our site (small and cached); the original is the backup.
+      img: x.img ? '/api/ps-img?u=' + encodeURIComponent(x.img) : '', thumb: x.img || '',
       local: true,
       where: x.pct ? (x.plusOnly ? 'PS Plus price · ' : '') + PS_REGIONS[psRegion] + ' store price'
         : (x.isFree ? 'Free to play' : 'Not on sale right now') + ' · ' + PS_REGIONS[psRegion] + ' store',
@@ -482,7 +483,7 @@
     </a>`;
   }
 
-  const safe = u => /^https:\/\//.test(u || '') ? u : '';
+  const safe = u => /^https:\/\//.test(u || '') || /^\/api\/ps-img\?u=/.test(u || '') ? u : '';
 
   // If a Steam header image is missing, fall back to CheapShark's thumbnail.
   // If the big picture fails, try the small one; if that fails too, show a tidy placeholder.
@@ -539,7 +540,9 @@
       const err = new Error('limit'); err.limit = e.error; throw err;
     }
     if (!r.ok) throw new Error('ai ' + r.status);
-    return (await r.json()).text;
+    const text = ((await r.json()).text || '').trim();
+    if (!text) throw new Error('empty answer');
+    return text;
   }
 
   // Summary written in the browser, used when no AI key is set.

@@ -182,15 +182,27 @@ async function aiUsage(db) {
     PRIMARY KEY (day, visitor))`).run();
 }
 
+// Claude Haiku 5.5 thinks before answering by default, and that thinking counts toward max_tokens.
+// Deal questions are simple, so thinking is turned off and effort kept low: faster, cheaper, and the
+// whole token budget goes to the answer. An empty answer or a refusal counts as a failure.
 async function askClaude(key, prompt) {
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
-    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-    body: JSON.stringify({ model: MODEL, max_tokens: 400, messages: [{ role: 'user', content: prompt }] })
+    headers: { 'x-api-key': key, 'anthropic-version': '2026-10-21', 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: MODEL,
+      max_tokens: 1024,
+      thinking: { type: 'disabled' },
+      output_config: { effort: 'low' },
+      messages: [{ role: 'user', content: prompt }]
+    })
   });
   if (!r.ok) throw new Error('upstream ' + r.status);
   const data = await r.json();
-  return (data.content || []).filter(c => c.type === 'text').map(c => c.text).join('').trim();
+  if (data.stop_reason === 'refusal') throw new Error('refusal');
+  const text = (data.content || []).filter(c => c.type === 'text').map(c => c.text).join('').trim();
+  if (!text) throw new Error('empty');
+  return text;
 }
 
 async function ask(request, url, env, ctx) {
@@ -213,7 +225,7 @@ async function ask(request, url, env, ctx) {
   // Briefings are shared: everyone in the same country gets the same one for 30 minutes.
   const cache = caches.default;
   const slot = Math.floor(Date.now() / (AI_BRIEF_MINUTES * 60000));
-  const briefKey = new Request(`https://deal-radar.internal/api/brief-v1/${country}/${slot}`);
+  const briefKey = new Request(`https://deal-radar.internal/api/brief-v2/${country}/${slot}`);
   if (!isQuestion) {
     const hit = await cache.match(briefKey);
     if (hit) return hit;
@@ -248,6 +260,11 @@ async function ask(request, url, env, ctx) {
     try {
       await db.prepare(`INSERT INTO ai_usage (day, visitor, calls) VALUES (?1, ?2, 1)
         ON CONFLICT(day, visitor) DO UPDATE SET calls = calls + 1`).bind(today, isQuestion ? who : 'briefing').run();
+      // Keep usage counts for 30 days only (promised in privacy.html).
+      if (!isQuestion) {
+        const cutoff = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+        await db.prepare('DELETE FROM ai_usage WHERE day < ?1').bind(cutoff).run();
+      }
     } catch {}
   }
 
@@ -534,6 +551,31 @@ async function psDeals(request, url, ctx) {
   }
 }
 
+// ---------- /api/ps-img ----------
+// PlayStation's image server refuses pictures shown on other websites, so the
+// site fetches them itself (smaller, 480px wide) and keeps them cached for a week.
+async function psImage(url, ctx) {
+  const src = url.searchParams.get('u') || '';
+  if (!/^https:\/\/image\.api\.playstation\.com\/[\w\/.-]+\.(png|jpe?g|webp)$/i.test(src)) return new Response('bad image', { status: 400 });
+  const cache = caches.default;
+  const key = new Request('https://deal-radar.internal/ps-img/' + encodeURIComponent(src));
+  const hit = await cache.match(key);
+  if (hit) return hit;
+  try {
+    const r = await fetch(src + '?w=480', { headers: {
+      'accept': 'image/avif,image/webp,image/png,image/*',
+      'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
+    }, cf: { cacheTtl: 604800, cacheEverything: true } });
+    const type = r.headers.get('content-type') || '';
+    if (!r.ok || !type.startsWith('image/')) return new Response('no image', { status: 404, headers: { 'cache-control': 'no-store' } });
+    const res = new Response(r.body, { headers: { 'content-type': type, 'cache-control': 'public, max-age=604800', 'x-content-type-options': 'nosniff' } });
+    ctx?.waitUntil?.(cache.put(key, res.clone()));
+    return res;
+  } catch {
+    return new Response('no image', { status: 502, headers: { 'cache-control': 'no-store' } });
+  }
+}
+
 // ---------- /api/ps-search ----------
 // Searches the whole PlayStation Store (not just deals) using the store website's own search,
 // so a game shows up even when it isn't on sale. Same "not an official API" caveat as above.
@@ -686,6 +728,7 @@ const ROUTES = {
   '/api/ps-search': (req, url, env, ctx) => psSearch(req, url, ctx),
   '/api/news': (req, url, env, ctx) => news(req, ctx),
   '/api/ps-deals': (req, url, env, ctx) => psDeals(req, url, ctx),
+  '/api/ps-img': (req, url, env, ctx) => psImage(url, ctx),
   '/api/steam-specials': (req, url, env, ctx) => steamSpecials(req, url, ctx),
   '/api/steam-prices': (req, url) => steamPrices(req, url),
   '/api/epic-free': () => epicFree(),
